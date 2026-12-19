@@ -1,11 +1,16 @@
 {
   "format": "om.web-bundle/1",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "files": [
     {
       "path": ".well-known/security.txt",
       "sha256": "ba00bd2077c9f8f6de8fb4af1f9756fcb159cbaf1e833a627e3877d03bd814a0",
       "bytes": 370
+    },
+    {
+      "path": "assets/callTransport-hvk7WE_s.js",
+      "sha256": "1e6cbfa6e48e77293ea79de64fdc3a18616e04d2b04a9426296c15fa09b0c5e6",
+      "bytes": 472
     },
     {
       "path": "assets/decoder.worker-C7iEOpzl.js",
@@ -18,35 +23,45 @@
       "bytes": 3853
     },
     {
-      "path": "assets/index-N8R0AWge.js",
-      "sha256": "c976fa7098ba9a929d2c155cf3fb7ecbe2debb53ff281bb02cb3aa5d5a8c66c0",
-      "bytes": 931492
+      "path": "assets/group-sframe-worker-CzUK1jTT.js",
+      "sha256": "3d3182f3f29eb2818d27f22feb28590150c90c1b3fb5f87d3a9604fdf8ec3094",
+      "bytes": 4989
     },
     {
-      "path": "assets/index-pjTosYB-.css",
-      "sha256": "8fc04a2fe96498b9b9aea280f4d2749b518e7c77645573a10a461a3f5dfc55d1",
-      "bytes": 84182
+      "path": "assets/index-BTV2lLMf.css",
+      "sha256": "d745d57efd44bf417f939974eeb4a3e031ba61c7375140de7f8e13222b7f5587",
+      "bytes": 87916
     },
     {
-      "path": "assets/media-JmHdYQ1E.js",
-      "sha256": "99a17fba7ba9f4387d02573a3715d8f36bed0ed49c60714889769bf7705a9e9f",
-      "bytes": 1222
+      "path": "assets/index-DqeoSC5D.js",
+      "sha256": "b05f10bb3ed8702a5b6b3247466c5a4b1fdac0d23518a2da55b5a941fa8f6475",
+      "bytes": 1140496
     },
     {
-      "path": "assets/om_wasm-YdcoEQLY.wasm",
-      "sha256": "752d959323a138802e13decc3dd8612851b2c6ef98d00ac8bbcb969e7cfc5de6",
-      "bytes": 8713613
+      "path": "assets/media-DJOxVueT.js",
+      "sha256": "8025543ab907b0a98901d62f1561c71163b343cc4c76d5a13cd86fdd4481457f",
+      "bytes": 1227
     },
     {
-      "path": "assets/om_wasm_groups-CBJS49lq.wasm",
-      "sha256": "903f8113a31b4cc1520ca1932cb2446482b631d6c3058513ac1e9a7a6f05c69b",
-      "bytes": 10613232,
+      "path": "assets/om_wasm-B5VnjGvf.wasm",
+      "sha256": "2b41c597c8a87543bdc09c2a68767decfe7b9c6404e7e26e2e10ad06e49bc0e6",
+      "bytes": 10707800
+    },
+    {
+      "path": "assets/om_wasm_groups-B3Z7rEpX.js",
+      "sha256": "940821056e43ec4843939b3812aac23a6908f2d11992559230efa2b14ff95914",
+      "bytes": 66
+    },
+    {
+      "path": "assets/om_wasm_groups-BfKbv2VH.wasm",
+      "sha256": "32276ad28d8ad68a38f7ebf401b766a4a44031a26d8cc19d343cceefe0aec333",
+      "bytes": 12920965,
       "lazy": true
     },
     {
-      "path": "assets/om_wasm_groups-D5azqNA2.js",
-      "sha256": "2e5fe2f72a3f75194234ef2c34e84c5969628f7e94904643cd61aca8cfff270a",
-      "bytes": 66
+      "path": "assets/sframe-worker-ByVTr7-h.js",
+      "sha256": "69e6dd438e264dd2dc01ab7829b6e4bcf4a3bcfd9ccc912eeb191ec7488d1675",
+      "bytes": 4225
     },
     {
       "path": "icons/apple-touch-icon.png",
@@ -85,7 +100,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "139586d38081138537a449e5613f4ef29b8b589c175711778f3799eaa2386109",
+      "sha256": "6845f11966c9fede4cc7b4208feca77bfa30d6380328cc7c11081f271816bfdb",
       "bytes": 10939
     },
     {
@@ -105,19 +120,19 @@
     },
     {
       "path": "sw.js",
-      "sha256": "2431b0bf15f832edc5a2b423c9c3565641b7972215a6cf0fe0efa0effc7e9949",
+      "sha256": "561c45ee09a579fa5303344f2fee2ae51145cf6b4a2f98daeac24c1a5d2b38e9",
       "bytes": 41317
     }
   ],
   "entry": "index.html",
   "serviceWorker": "sw.js",
   "createdFrom": {
-    "gitCommit": "dd4771eddd22717d6641792cef2801dcceb718ae"
+    "gitCommit": "89666b9bde92081c5d91381aedc2c235b8952f1c"
   },
   "signature": {
     "alg": "ed25519",
     "keyId": "om-release-2026-10-28",
-    "sig": "TO7/QpHC+aM96sjiG8pVK3YpQ25SqIWdjKqeVd3b8Iw34UnU/HaYbq82xqG+Y0iJQLOfGWP+kXwuV5CmmaBRDw=="
+    "sig": "QO92/+kmkISEnPI0gxGjmjn3mumE9lEznsUVKqPXXPE+OINLCGb3lEYnAkUUu+2zx8mF/3gEeTMpzdPx2cHDDw=="
   },
   "delegation": {
     "format": "om.release-delegation/1",
