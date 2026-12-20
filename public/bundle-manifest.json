@@ -1,6 +1,6 @@
 {
   "format": "om.web-bundle/1",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "files": [
     {
       "path": ".well-known/security.txt",
@@ -8,8 +8,8 @@
       "bytes": 370
     },
     {
-      "path": "assets/callTransport-CXixrqZy.js",
-      "sha256": "404512be9fba22be492f0c2d32ec0386559f28fe183171f3dcd5889b11aec80e",
+      "path": "assets/callTransport-CAAo1WcV.js",
+      "sha256": "f260207b2ce9857c08f5a2c9092976ef6f9b90b11ab524097e5491c9e66954db",
       "bytes": 472
     },
     {
@@ -33,13 +33,13 @@
       "bytes": 89589
     },
     {
-      "path": "assets/index-DbDqdwXB.js",
-      "sha256": "4e7ac61cdefa140d1d7ec1d29236a2c565f307664bb91c0d5d2aab0daa3ae274",
-      "bytes": 1140854
+      "path": "assets/index-DQN9AUdY.js",
+      "sha256": "8783ebbcc884a977ed56058c43e55bd24f13f1d25a35119a75e10ceb1d96c1bb",
+      "bytes": 1141357
     },
     {
-      "path": "assets/media-CBLZNyCZ.js",
-      "sha256": "04f30dbb77bc7f34aaa18430c3d49b4fc7af7e52c4bd9e04974f3cd130bd3fc2",
+      "path": "assets/media-C6pj6L5o.js",
+      "sha256": "db9a634fc4b49219af2a98c7663f1b61662c4ea3abf836b49109d08a36d3cc9b",
       "bytes": 1227
     },
     {
@@ -100,7 +100,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "62317ab3c7e449d913ccb4969e34cada9ca9ebd07d26f9de1fd529438f070207",
+      "sha256": "f81620d78aca781faa38c621883ba964497d9a0e6f3d8c7e3e3d7c1fe6ed042d",
       "bytes": 10939
     },
     {
@@ -120,19 +120,19 @@
     },
     {
       "path": "sw.js",
-      "sha256": "ddedd96ee09f617767c8ec97f4aaaaf9f518a62478c72f07dadf986b9631f80e",
+      "sha256": "9402b16bd130d0ba384f248209526cbb9b321e12121b309dd3453248a34a931d",
       "bytes": 41317
     }
   ],
   "entry": "index.html",
   "serviceWorker": "sw.js",
   "createdFrom": {
-    "gitCommit": "4a022d771d74342a47963f0ffabe29b4a36174f5"
+    "gitCommit": "5dac8553c4093751899d22bd1f4e43bfcd705c4d"
   },
   "signature": {
     "alg": "ed25519",
     "keyId": "om-release-2026-10-28",
-    "sig": "cKmS+aL4AQ1U7+No7rSwJwRuQT9dv6VcsxIe+ONpJXcyzENQbbKlTinx839xOcW5f6vUDGvQZd49YhSmLiJXDw=="
+    "sig": "hdmgjEHtU8LmhQ7lurBQ+9KCkuBbbgxRIH4+R84o7T2pIvPT4YghFs4CO12/T0YsBpnpJEnxZVRU+hFBr7GgAA=="
   },
   "delegation": {
     "format": "om.release-delegation/1",
