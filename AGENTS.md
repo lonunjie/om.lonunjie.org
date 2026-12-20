@@ -11,7 +11,11 @@ live there. This repo has no memory of its own.
   **Push to `main` = production deploy.** Any other branch gets a
   preview URL (`<hash>.om-lonunjie.pages.dev`, marked noindex).
 - No build step. Pages serves `public/` only — everything outside it
-  (this file, README, LICENSE) is never published.
+  (this file, README, LICENSE) is never published — with one exception:
+  `functions/` at the repo root is compiled and run by Pages. It is OM's
+  setup pass-through (`/cf-setup/...`, ADR-0353), written here only by
+  OM's `deploy/site-stage.mjs` from a signed release; never edit it by
+  hand. A release stage must commit `functions/` together with `public/`.
 - Cadence: **smart batched deploy** — commit as you go, review on a
   preview branch, push `main` once the operator approves visible changes.
 
