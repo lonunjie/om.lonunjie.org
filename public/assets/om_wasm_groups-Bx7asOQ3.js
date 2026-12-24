@@ -1,0 +1,1 @@
+var e=`/assets/om_wasm_groups-CnhqdRD-.wasm`;export{e as default};

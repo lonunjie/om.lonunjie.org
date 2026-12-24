@@ -1,6 +1,6 @@
 {
   "format": "om.relay-release/1",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "worker": "relay/worker.js",
   "files": [
     {
@@ -20,8 +20,8 @@
     },
     {
       "path": "relay/worker.js",
-      "sha256": "158c3d3ef60a6f23adcb10c87fbf847dad7257b10233d0a1a5d32f749de993f9",
-      "bytes": 205295
+      "sha256": "1cec3999455f6e8c4ff091fbf9d1518ae6f053fecbc40febe66858eb61a71b0a",
+      "bytes": 245183
     },
     {
       "path": "verify-chain.mjs",
@@ -86,6 +86,14 @@
           {
             "name": "SFU",
             "class_name": "SfuRoom"
+          },
+          {
+            "name": "GUESTS",
+            "class_name": "GuestRegistry"
+          },
+          {
+            "name": "PUBLICATIONS",
+            "class_name": "PublicationMirror"
           }
         ]
       },
@@ -128,6 +136,18 @@
           "new_sqlite_classes": [
             "SfuRoom"
           ]
+        },
+        {
+          "tag": "v7",
+          "new_sqlite_classes": [
+            "GuestRegistry"
+          ]
+        },
+        {
+          "tag": "v8",
+          "new_sqlite_classes": [
+            "PublicationMirror"
+          ]
         }
       ]
     },
@@ -147,7 +167,7 @@
     }
   },
   "createdFrom": {
-    "gitCommit": "89666b9bde92081c5d91381aedc2c235b8952f1c"
+    "gitCommit": "262619a0b27812ead9db3ccaa2daeb07ae15a6d7"
   },
   "delegation": {
     "format": "om.release-delegation/1",
@@ -192,6 +212,6 @@
   "signature": {
     "alg": "ed25519",
     "keyId": "om-release-2026-10-28",
-    "sig": "qaSqvJ0cBTdqqZf3XFIK2ucKfl7cS7JsJ7ugGaMBNx0govzFVnR95ukDSMgIqPmB/eFIyfaXhLA89AEX1UwABQ=="
+    "sig": "Y+PcEBkwYYAGzvexWx1ZqIjeYlNKw8vmfKJSj2LcG44xkAHmehIUXK+Hzgv6iO+RzaIvsJsm7jdDbulSY0gGAw=="
   }
 }

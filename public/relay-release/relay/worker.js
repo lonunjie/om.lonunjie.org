@@ -576,10 +576,10 @@ function parseWakeProtocols(header) {
   const labels = parts.filter((x) => x.startsWith(WAKE_LABEL_PREFIX));
   const label = labels[0];
   if (labels.length !== 1 || label === void 0) return void 0;
-  const hex3 = label.slice(WAKE_LABEL_PREFIX.length);
-  if (!/^[0-9a-f]{32}$/.test(hex3)) return void 0;
+  const hex4 = label.slice(WAKE_LABEL_PREFIX.length);
+  if (!/^[0-9a-f]{32}$/.test(hex4)) return void 0;
   const out = new Uint8Array(16);
-  for (let i = 0; i < 16; i++) out[i] = parseInt(hex3.slice(2 * i, 2 * i + 2), 16);
+  for (let i = 0; i < 16; i++) out[i] = parseInt(hex4.slice(2 * i, 2 * i + 2), 16);
   return { queueId: out };
 }
 __name(parseWakeProtocols, "parseWakeProtocols");
@@ -697,6 +697,11 @@ var encodeBlobPutResponse = /* @__PURE__ */ __name((r) => encode(map([[0, API_MA
 // ../../packages/om-home-wire/src/usage.ts
 var USAGE_FEATURE = "om.relay.usage.v1";
 var USAGE_PATH = "/v1/relay/usage";
+
+// ../../packages/om-home-wire/src/release.ts
+var RELEASE_FEATURE = "om.relay.release.v1";
+var RELEASE_PATH = "/v1/relay/release";
+var releaseBody = /* @__PURE__ */ __name((version2) => ({ version: version2 }), "releaseBody");
 
 // ../../packages/om-home-wire/src/media-settings.ts
 var MEDIA_SETTINGS_PATH = "/v1/media/settings";
@@ -1188,6 +1193,28 @@ function decodeSfuOk(bytes) {
 __name(decodeSfuOk, "decodeSfuOk");
 var encodeSfuOk = /* @__PURE__ */ __name(() => check(decodeSfuOk, enc2([])), "encodeSfuOk");
 
+// ../../packages/om-home-wire/src/publication.ts
+var PUBLICATION_FEATURE = "om.publication.mirror.v1";
+var PUBLICATIONS_PATH = "/v1/publications";
+var PUBLICATION_PAGE_TYPE = "application/cbor-seq";
+var PUBLICATION_CAP_BYTES = 32;
+var PUBLICATION_PAGE_MAX_BYTES = 64 * 1024;
+function bytes32(s) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(s)) return void 0;
+  const b = fromBase64Url(s);
+  return b.length === 32 && toBase64Url(b) === s ? b : void 0;
+}
+__name(bytes32, "bytes32");
+function parsePublicationPath(path) {
+  const m = /^\/v1\/publications\/([^/]+)(?:\/([^/]+)\/(0|[1-9]\d{0,5}))?$/.exec(path);
+  const id = bytes32(m?.[1] ?? "");
+  if (!m || !id) return void 0;
+  const log = m[2];
+  if (log === void 0) return { id };
+  return log === "control" || bytes32(log) !== void 0 ? { id, log, page: Number(m[3]) } : void 0;
+}
+__name(parsePublicationPath, "parsePublicationPath");
+
 // ../../packages/om-home-wire/src/index.ts
 var FEATURES = {
   relayQueues: "om.relay.queues.v1",
@@ -1207,14 +1234,23 @@ var FEATURES = {
   blobSpool: "om.blob.spool.v1",
   /** The usage read of the personal limits profile (admin capability; see usage.ts). */
   relayUsage: USAGE_FEATURE,
+  /** The owner reads which signed release the Home runs (ADR-0358, home-api.md section 3.6); offered only where the Home has owner admission. */
+  relayRelease: RELEASE_FEATURE,
   /** RecoveryRecord store, recovery inbox and veto board (ADR-0201); offered only where the Home has owner admission. */
   recoveryStore: RECOVERY_FEATURE,
   /** Optional push wake: an empty, signed push to a browser endpoint the owner registered, only when nobody is listening (ADR-0210). Offered only where the Home has owner admission. */
   relayPush: PUSH_FEATURE,
   mediaTurn: MEDIA_FEATURE,
   /** Group-call forwarding through the owner's forwarder, by seat index only (ADR-0305); offered only with a forwarding backend, the usage meter and owner admission. */
-  mediaSfu: MEDIA_SFU_FEATURE
+  mediaSfu: MEDIA_SFU_FEATURE,
+  /** Guest passes and hosted guests (ADR-0354, home-api.md section 3.4); offered only where the Home has owner admission and the guest registry. */
+  sponsorship: "om.sponsorship.v1",
+  /** The pages of a channel's append-only logs (ADR-0365, home-api.md section 9); offered only where the Home has owner admission. */
+  publicationMirror: PUBLICATION_FEATURE
 };
+
+// package.json
+var version = "0.5.0";
 
 // src/media-owner.ts
 function mediaOwnerHash(named, admission) {
@@ -1328,7 +1364,208 @@ var CloudflareRealtime = class {
   }
 };
 
+// src/limits.ts
+var DAY = 86400;
+var LIMITS = {
+  /** Largest SealedDeliveryEnvelope: 131088-byte ciphertext, 1120-byte HPKE enc and a few dozen bytes of framing. */
+  maxDepositBytes: 133e3,
+  maxQueueItems: 512,
+  maxQueueBytes: 16 * 1024 * 1024,
+  /** Retention bound; a sealed wrapper's own authenticated expiry may be shorter, never longer (SEALED_SENDER_DELIVERY_PROFILE section 7). */
+  maxRetentionSeconds: 14 * DAY,
+  defaultRetentionSeconds: 7 * DAY,
+  /** spec/registries/om-time-fields.json default skew. */
+  skewSeconds: 300,
+  /** Per deposit capability token bucket. */
+  depositBurst: 30,
+  depositRefillPerSecond: 1,
+  /** Wake channel (feature om.relay.wake.v1): sockets one queue holds at once, authenticated or not. */
+  maxWakeSockets: 8,
+  drainPageItems: 64,
+  drainPageBytes: 1024 * 1024,
+  maxDepositCapabilities: 64,
+  /** Rows of the replay set and of the request_id idempotency table kept per queue (oldest dropped first): a hostile but valid depositor cannot grow storage without bound. */
+  maxReplayRows: 8192,
+  maxCapabilityRows: 512,
+  /** request_id idempotency horizon across restarts (home-api.md section 5). */
+  idempotencySeconds: 7 * DAY,
+  rotateOverlapSeconds: DAY,
+  rotateResultSeconds: 600,
+  /**
+   * Blob spool (feature om.blob.spool.v1), deliberately small: a free-plan Home keeps no card and no R2, so the spool is a
+   * temporary hand-over area for small attachments, not storage. 32 MiB holds a few photos for a week; one object is at most
+   * 4 MiB so a put stays well inside a Worker's 128 MB and a Durable Object's request budget. Larger files travel directly
+   * between the two devices or through a BlobStore the person enables (STORAGE_AND_BLOB_ARCHITECTURE). Operational values, never protocol constants.
+   */
+  maxBlobSpoolBytes: 32 * 1024 * 1024,
+  maxBlobBytes: 4 * 1024 * 1024,
+  maxBlobs: 64,
+  /** Key pool. */
+  maxOneTimePerKind: 100,
+  maxBundleBytes: 65536,
+  /** Relationship fetch capabilities one device pool holds (one per accepted relationship). */
+  maxFetchCapabilities: 256,
+  fetchBurst: 8,
+  fetchRefillSeconds: 600,
+  /** Descriptor store. */
+  maxDescriptorBytes: 32768,
+  maxDescriptorSeconds: 30 * DAY,
+  descriptorReadBurst: 20,
+  descriptorReadRefillSeconds: 5,
+  /** Publication mirror (ADR-0365 decision 5): channels per Home, bytes per channel, and each channel's read bucket (all readers together). */
+  maxPublications: 10,
+  maxPublicationBytes: 16 * 1024 * 1024,
+  publicationReadBurst: 600,
+  publicationReadRefillPerSecond: 1,
+  /** IntroGate. */
+  maxTicketsPerService: 256,
+  maxTicketUses: 16,
+  maxTicketSeconds: 14 * DAY,
+  maxTicketPayload: 65536,
+  maxPendingRequests: 256,
+  submitBurst: 20,
+  submitRefillPerSecond: 2,
+  /**
+   * RecoveryStore (feature om.recovery.store.v1, ADR-0201, home-api.md section 8.4). Starting points scaled from the numbers above,
+   * not measurements: one record per recovery lineage (a few at most), a put pace of the fetch refill, an inbox that holds a handful of
+   * signed objects. Operational values, never protocol constants; advertised in ProviderCapabilities.limits.
+   */
+  maxRecoveryRecordBytes: 1048576,
+  maxRecoveryRecords: 16,
+  maxRecoveryInboxes: 16,
+  recoveryPutBurst: 6,
+  recoveryPutRefillSeconds: 600,
+  recoveryGetBurst: 10,
+  recoveryGetRefillSeconds: 30,
+  /** Failed gets (wrong capability or unknown locator), whole Home: bounds guessing without per-locator state for locators that do not exist. */
+  recoveryFailedGetBurst: 30,
+  recoveryFailedGetRefillSeconds: 10,
+  /** Per inbox. */
+  recoveryRequestsPerDay: 3,
+  recoveryPendingRequests: 8,
+  recoveryPendingVetoes: 32,
+  recoveryPendingVetoesPerDigest: 16,
+  recoveryControllerVetoesPerDigest: 8,
+  /** Separate rolling-hour admission budgets per inbox for public and controller-capability vetoes. */
+  recoveryVetoesPerHour: 8,
+  recoveryControllerVetoesPerHour: 8,
+  /** Fan-out and veto posts, whole Home (the only recovery limits that answer `rate_limited` to a poster). */
+  recoveryPostBurst: 10,
+  recoveryPostRefillSeconds: 60,
+  recoveryDrainBurst: 20,
+  recoveryDrainRefillSeconds: 5,
+  recoveryVetoReadBurst: 10,
+  recoveryVetoReadRefillSeconds: 30,
+  /** A signed RecoveryRequest or RecoveryVeto (the registry maximum of object types 4 and 5). */
+  maxRecoveryObjectBytes: 16384,
+  recoveryRecordRetentionSeconds: 400 * DAY,
+  recoveryInboxRetentionSeconds: 400 * DAY
+};
+var PERSONAL_LIMITS = {
+  maxQueueItems: 128,
+  maxQueueBytes: 8 * 1024 * 1024,
+  maxDepositCapabilities: 16,
+  maxBlobSpoolBytes: 16 * 1024 * 1024,
+  maxBlobs: 32,
+  maxRecoveryRecords: 4,
+  maxRecoveryInboxes: 4
+};
+var GUEST_LIMITS = {
+  /** Hosted guests at once, and new passes redeemed per UTC day (operator, 2026-12-21). Past either, an invite still works: the person goes to normal setup. */
+  maxGuests: 10,
+  passesPerDay: 5,
+  /** Passes minted and not yet redeemed, so a runaway client cannot grow the registry. */
+  maxOpenPasses: 32,
+  maxPassSeconds: 14 * DAY,
+  /** A grant lasts 30 days from redemption and is not renewable (finishing setup replaces it). */
+  grantSeconds: 30 * DAY,
+  /** Resources one guest may create in all: queues, key pools, descriptors, introduction services. */
+  resources: 12,
+  maxQueueItems: 64,
+  maxQueueBytes: 1024 * 1024,
+  /** The ordinary single-deposit size: a first-contact reply carries key material and is larger than a padded chat message (found by the guest-journey e2e: a 20 000 byte cap refused the owner's acceptance). The 1 MiB queue cap and the blob spool (owners only) keep a guest small. */
+  maxDepositBytes: 133e3,
+  maxDepositCapabilities: 8,
+  retentionSeconds: 7 * DAY,
+  /**
+   * R-266 (PC-D06): once a guest is removed, leaves, or the grant ends, its queues keep taking deposits and serving drains for this long,
+   * announce the end through the mailbox, and then close (a deposit is answered `revoked`, the ordinary closed answer).
+   */
+  closureFloorSeconds: 30 * DAY
+};
+var MAILBOX_CLOSES_HEADER = "OM-Mailbox-Closes-At";
+var USAGE_CONFIG = {
+  workerRequestsPerDay: 1e5,
+  durableObjectRequestsPerDay: 1e5,
+  /** SQLite-backed Durable Objects, Workers Free, read 2026-12-22: 100,000 rows written a day and 5 GB stored in all. */
+  rowsWrittenPerDay: 1e5,
+  storedBytes: 5e9,
+  softRatio: 0.8,
+  uploadRatio: 0.9,
+  hardRatio: 0.97
+};
+var profileOf = /* @__PURE__ */ __name((env) => {
+  const p = (env.OM_PROFILE ?? "").trim().toLowerCase();
+  return p === "" || p === "default" ? "default" : "personal";
+}, "profileOf");
+var hasOwner = /* @__PURE__ */ __name((raw) => (raw ?? "").split(",").some((h) => /^[0-9a-f]{64}$/.test(h.trim().toLowerCase())), "hasOwner");
+var usageOn = /* @__PURE__ */ __name((env) => env.USAGE !== void 0 && env.OM_USAGE !== "0" && (profileOf(env) === "personal" || hasOwner(env.OM_ADMISSION)), "usageOn");
+var limitsOf = /* @__PURE__ */ __name((env) => profileOf(env) === "personal" ? { ...LIMITS, ...PERSONAL_LIMITS } : LIMITS, "limitsOf");
+
 // src/sql.ts
+var ROWS_BATCH_DEFAULT = 64;
+var SIZE_STEP_BYTES = 64 * 1024;
+function metered(ctx, env) {
+  const raw = ctx.storage.sql;
+  const usage2 = env.USAGE;
+  if (usage2 === void 0 || !usageOn(env)) return { sql: raw, setAlarm: /* @__PURE__ */ __name((at) => ctx.storage.setAlarm(at), "setAlarm"), emptied: /* @__PURE__ */ __name(() => Promise.resolve(), "emptied") };
+  const n = Number(env.OM_USAGE_ROWS_BATCH);
+  const batch = Number.isSafeInteger(n) && n >= 1 ? n : ROWS_BATCH_DEFAULT;
+  let pending = 0;
+  let reported = 0;
+  let queued = false;
+  let key;
+  const report = /* @__PURE__ */ __name(async (size) => {
+    const rows = pending;
+    pending = 0;
+    queued = false;
+    const before = reported;
+    reported = size;
+    try {
+      key ??= Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ctx.id.toString()))).slice(0, 16), (x) => x.toString(16).padStart(2, "0")).join("");
+      await usage2.get(usage2.idFromName("meter")).noteStorage(key, rows, size);
+    } catch {
+      pending += rows;
+      reported = before;
+    }
+  }, "report");
+  const note = /* @__PURE__ */ __name((rows) => {
+    if (rows <= 0) return;
+    pending += rows;
+    if (queued || pending < batch && Math.abs(raw.databaseSize - reported) < SIZE_STEP_BYTES) return;
+    queued = true;
+    ctx.waitUntil(Promise.resolve().then(() => report(raw.databaseSize)));
+  }, "note");
+  const sql = {
+    exec: /* @__PURE__ */ __name((query, ...binds) => {
+      const cursor = raw.exec(query, ...binds);
+      note(cursor.rowsWritten);
+      return cursor;
+    }, "exec"),
+    get databaseSize() {
+      return raw.databaseSize;
+    }
+  };
+  return {
+    sql,
+    setAlarm: /* @__PURE__ */ __name(async (at) => {
+      await ctx.storage.setAlarm(at);
+      note(1);
+    }, "setAlarm"),
+    emptied: /* @__PURE__ */ __name(() => report(0), "emptied")
+  };
+}
+__name(metered, "metered");
 function all(sql, query, ...binds) {
   return sql.exec(query, ...binds).toArray();
 }
@@ -1440,9 +1677,11 @@ var SfuRoom = class extends DurableObject {
     __name(this, "SfuRoom");
   }
   sql;
+  store;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
     this.init();
   }
   init() {
@@ -1475,7 +1714,7 @@ var SfuRoom = class extends DurableObject {
   async schedule() {
     const busy = one(this.sql, "SELECT count(*) AS n FROM sessions")?.n ?? 0;
     const at = busy > 0 ? nowSeconds() + TICK_SECONDS : this.expiresAt();
-    if (at > 0) await this.ctx.storage.setAlarm(at * 1e3);
+    if (at > 0) await this.store.setAlarm(at * 1e3);
   }
   // ---- owner ----
   /** Makes the room. A second request for the same room (the same idempotency identity) is `spent_token`: capabilities are shown once. */
@@ -1756,6 +1995,7 @@ var SfuRoom = class extends DurableObject {
     for (const s of all(this.sql, "SELECT idx FROM sessions")) await this.dropSeat(s.idx);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    await this.store.emptied();
     this.init();
     setMeta(this.sql, "ended", 1);
   }
@@ -1865,119 +2105,6 @@ function turnBackendOf(env) {
 }
 __name(turnBackendOf, "turnBackendOf");
 
-// src/limits.ts
-var DAY = 86400;
-var LIMITS = {
-  /** Largest SealedDeliveryEnvelope: 131088-byte ciphertext, 1120-byte HPKE enc and a few dozen bytes of framing. */
-  maxDepositBytes: 133e3,
-  maxQueueItems: 512,
-  maxQueueBytes: 16 * 1024 * 1024,
-  /** Retention bound; a sealed wrapper's own authenticated expiry may be shorter, never longer (SEALED_SENDER_DELIVERY_PROFILE section 7). */
-  maxRetentionSeconds: 14 * DAY,
-  defaultRetentionSeconds: 7 * DAY,
-  /** spec/registries/om-time-fields.json default skew. */
-  skewSeconds: 300,
-  /** Per deposit capability token bucket. */
-  depositBurst: 30,
-  depositRefillPerSecond: 1,
-  /** Wake channel (feature om.relay.wake.v1): sockets one queue holds at once, authenticated or not. */
-  maxWakeSockets: 8,
-  drainPageItems: 64,
-  drainPageBytes: 1024 * 1024,
-  maxDepositCapabilities: 64,
-  /** Rows of the replay set and of the request_id idempotency table kept per queue (oldest dropped first): a hostile but valid depositor cannot grow storage without bound. */
-  maxReplayRows: 8192,
-  maxCapabilityRows: 512,
-  /** request_id idempotency horizon across restarts (home-api.md section 5). */
-  idempotencySeconds: 7 * DAY,
-  rotateOverlapSeconds: DAY,
-  rotateResultSeconds: 600,
-  /**
-   * Blob spool (feature om.blob.spool.v1), deliberately small: a free-plan Home keeps no card and no R2, so the spool is a
-   * temporary hand-over area for small attachments, not storage. 32 MiB holds a few photos for a week; one object is at most
-   * 4 MiB so a put stays well inside a Worker's 128 MB and a Durable Object's request budget. Larger files travel directly
-   * between the two devices or through a BlobStore the person enables (STORAGE_AND_BLOB_ARCHITECTURE). Operational values, never protocol constants.
-   */
-  maxBlobSpoolBytes: 32 * 1024 * 1024,
-  maxBlobBytes: 4 * 1024 * 1024,
-  maxBlobs: 64,
-  /** Key pool. */
-  maxOneTimePerKind: 100,
-  maxBundleBytes: 65536,
-  /** Relationship fetch capabilities one device pool holds (one per accepted relationship). */
-  maxFetchCapabilities: 256,
-  fetchBurst: 8,
-  fetchRefillSeconds: 600,
-  /** Descriptor store. */
-  maxDescriptorBytes: 32768,
-  maxDescriptorSeconds: 30 * DAY,
-  descriptorReadBurst: 20,
-  descriptorReadRefillSeconds: 5,
-  /** IntroGate. */
-  maxTicketsPerService: 256,
-  maxTicketUses: 16,
-  maxTicketSeconds: 14 * DAY,
-  maxTicketPayload: 65536,
-  maxPendingRequests: 256,
-  submitBurst: 20,
-  submitRefillPerSecond: 2,
-  /**
-   * RecoveryStore (feature om.recovery.store.v1, ADR-0201, home-api.md section 8.4). Starting points scaled from the numbers above,
-   * not measurements: one record per recovery lineage (a few at most), a put pace of the fetch refill, an inbox that holds a handful of
-   * signed objects. Operational values, never protocol constants; advertised in ProviderCapabilities.limits.
-   */
-  maxRecoveryRecordBytes: 1048576,
-  maxRecoveryRecords: 16,
-  maxRecoveryInboxes: 16,
-  recoveryPutBurst: 6,
-  recoveryPutRefillSeconds: 600,
-  recoveryGetBurst: 10,
-  recoveryGetRefillSeconds: 30,
-  /** Failed gets (wrong capability or unknown locator), whole Home: bounds guessing without per-locator state for locators that do not exist. */
-  recoveryFailedGetBurst: 30,
-  recoveryFailedGetRefillSeconds: 10,
-  /** Per inbox. */
-  recoveryRequestsPerDay: 3,
-  recoveryPendingRequests: 8,
-  recoveryPendingVetoes: 32,
-  recoveryPendingVetoesPerDigest: 16,
-  recoveryControllerVetoesPerDigest: 8,
-  /** Separate rolling-hour admission budgets per inbox for public and controller-capability vetoes. */
-  recoveryVetoesPerHour: 8,
-  recoveryControllerVetoesPerHour: 8,
-  /** Fan-out and veto posts, whole Home (the only recovery limits that answer `rate_limited` to a poster). */
-  recoveryPostBurst: 10,
-  recoveryPostRefillSeconds: 60,
-  recoveryDrainBurst: 20,
-  recoveryDrainRefillSeconds: 5,
-  recoveryVetoReadBurst: 10,
-  recoveryVetoReadRefillSeconds: 30,
-  /** A signed RecoveryRequest or RecoveryVeto (the registry maximum of object types 4 and 5). */
-  maxRecoveryObjectBytes: 16384,
-  recoveryRecordRetentionSeconds: 400 * DAY,
-  recoveryInboxRetentionSeconds: 400 * DAY
-};
-var PERSONAL_LIMITS = {
-  maxQueueItems: 128,
-  maxQueueBytes: 8 * 1024 * 1024,
-  maxDepositCapabilities: 16,
-  maxBlobSpoolBytes: 16 * 1024 * 1024,
-  maxBlobs: 32,
-  maxRecoveryRecords: 4,
-  maxRecoveryInboxes: 4
-};
-var USAGE_CONFIG = {
-  workerRequestsPerDay: 1e5,
-  durableObjectRequestsPerDay: 1e5,
-  softRatio: 0.8,
-  hardRatio: 0.95
-};
-var profileOf = /* @__PURE__ */ __name((env) => {
-  const p = (env.OM_PROFILE ?? "").trim().toLowerCase();
-  return p === "" || p === "default" ? "default" : "personal";
-}, "profileOf");
-var limitsOf = /* @__PURE__ */ __name((env) => profileOf(env) === "personal" ? { ...LIMITS, ...PERSONAL_LIMITS } : LIMITS, "limitsOf");
-
 // src/push.ts
 import { DurableObject as DurableObject2 } from "cloudflare:workers";
 var SCHEMA = `
@@ -2000,10 +2127,12 @@ var PushHub = class extends DurableObject2 {
     __name(this, "PushHub");
   }
   sql;
+  store;
   key;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
     this.sql.exec(SCHEMA);
   }
   /** The Home's VAPID key: made on first use from the Worker's own randomness, kept only in this object's storage. Returns the public half. */
@@ -2097,20 +2226,27 @@ var PushHub = class extends DurableObject2 {
 
 // src/usage.ts
 import { DurableObject as DurableObject3 } from "cloudflare:workers";
-var usageOn = /* @__PURE__ */ __name((env) => profileOf(env) === "personal" && env.USAGE !== void 0, "usageOn");
 var ceilingOf = /* @__PURE__ */ __name((raw, fallback) => {
   const n = Number(raw);
   return raw !== void 0 && Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }, "ceilingOf");
 var ceilings = /* @__PURE__ */ __name((env) => ({
   worker: ceilingOf(env.OM_USAGE_CEILING_WORKER, USAGE_CONFIG.workerRequestsPerDay),
-  durable: ceilingOf(env.OM_USAGE_CEILING_DO, USAGE_CONFIG.durableObjectRequestsPerDay)
+  durable: ceilingOf(env.OM_USAGE_CEILING_DO, USAGE_CONFIG.durableObjectRequestsPerDay),
+  rows: ceilingOf(env.OM_USAGE_CEILING_ROWS, USAGE_CONFIG.rowsWrittenPerDay),
+  stored: ceilingOf(env.OM_USAGE_CEILING_BYTES, USAGE_CONFIG.storedBytes)
 }), "ceilings");
+var ratioOf = /* @__PURE__ */ __name((s, c) => Math.max(s.worker / c.worker, s.durable / c.durable, s.rows / c.rows, s.stored / c.stored), "ratioOf");
 function classify(s, c) {
-  const ratio = Math.max(s.worker / c.worker, s.durable / c.durable);
+  const ratio = ratioOf(s, c);
   return ratio >= USAGE_CONFIG.hardRatio ? "hard" : ratio >= USAGE_CONFIG.softRatio ? "soft" : "healthy";
 }
 __name(classify, "classify");
+function shedLevel(s, c) {
+  const ratio = ratioOf(s, c);
+  return ratio >= USAGE_CONFIG.hardRatio ? 3 : ratio >= USAGE_CONFIG.uploadRatio ? 2 : ratio >= USAGE_CONFIG.softRatio ? 1 : 0;
+}
+__name(shedLevel, "shedLevel");
 function usageDocument(env, s) {
   const profile = profileOf(env);
   if (s === void 0) return { state: "unknown", profile };
@@ -2119,7 +2255,11 @@ function usageDocument(env, s) {
     { name: "worker_requests", used: s.worker, ceiling: c.worker },
     { name: "durable_object_requests", used: s.durable, ceiling: c.durable }
   ];
-  return { state: classify(s, c), billable_overage: "never", budget_remaining: 0, window_starts_at: s.day * DAY, resets_at: (s.day + 1) * DAY, metrics, profile };
+  const more = [
+    { name: "rows_written", used: s.rows, ceiling: c.rows },
+    { name: "stored_bytes", used: s.stored, ceiling: c.stored }
+  ];
+  return { state: classify(s, c), billable_overage: "never", budget_remaining: 0, window_starts_at: s.day * DAY, resets_at: (s.day + 1) * DAY, metrics, more_metrics: more, profile };
 }
 __name(usageDocument, "usageDocument");
 var LEASE_TABLE_MAX = 64;
@@ -2133,6 +2273,10 @@ var UsageMeter = class extends DurableObject3 {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS usage_day (day INTEGER PRIMARY KEY, worker INTEGER NOT NULL, durable INTEGER NOT NULL)");
+    if (!all(this.sql, "SELECT name FROM pragma_table_info('usage_day')").some((c) => c.name === "rows")) {
+      this.sql.exec("ALTER TABLE usage_day ADD COLUMN rows INTEGER NOT NULL DEFAULT 0");
+    }
+    this.sql.exec("CREATE TABLE IF NOT EXISTS object_size (h TEXT PRIMARY KEY, bytes INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS media_month (month INTEGER PRIMARY KEY, bytes INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS media_lease (id TEXT PRIMARY KEY, outcome TEXT NOT NULL, expires_at INTEGER NOT NULL, at INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS media_turn_charge (id TEXT PRIMARY KEY, at INTEGER NOT NULL, lease TEXT)");
@@ -2186,13 +2330,34 @@ var UsageMeter = class extends DurableObject3 {
     return Math.floor(nowSeconds() / DAY);
   }
   snapshot(day) {
-    const r = all(this.sql, "SELECT worker, durable FROM usage_day WHERE day = ?", day)[0];
-    return { day, worker: r?.worker ?? 0, durable: r?.durable ?? 0 };
+    const r = all(this.sql, "SELECT worker, durable, rows FROM usage_day WHERE day = ?", day)[0];
+    const stored = one(this.sql, "SELECT COALESCE(SUM(bytes), 0) AS n FROM object_size")?.n ?? 0;
+    return { day, worker: r?.worker ?? 0, durable: r?.durable ?? 0, rows: r?.rows ?? 0, stored };
   }
-  /** Adds one served request (and its Durable Object calls) to today's count and returns the count including it. */
-  note(durableCalls) {
+  /**
+   * An object's report (sql.ts): rows it wrote, and its database size (0 once it emptied itself). The report is one Durable Object request and
+   * the meter writes a row for it (two when the size moved), all counted here. The meter does not report on itself.
+   */
+  noteStorage(h, rows, bytes) {
+    if (!Number.isSafeInteger(rows) || rows < 0 || !Number.isSafeInteger(bytes) || bytes < 0) return;
+    const before = one(this.sql, "SELECT bytes FROM object_size WHERE h = ?", h)?.bytes ?? 0;
+    if (bytes !== before) {
+      if (bytes === 0) run(this.sql, "DELETE FROM object_size WHERE h = ?", h);
+      else run(this.sql, "INSERT INTO object_size (h, bytes) VALUES (?, ?) ON CONFLICT(h) DO UPDATE SET bytes = excluded.bytes", h, bytes);
+    }
+    const own = bytes === before ? 1 : 2;
+    run(this.sql, "INSERT INTO usage_day (day, worker, durable, rows) VALUES (?, 0, 1, ?) ON CONFLICT(day) DO UPDATE SET durable = durable + 1, rows = rows + excluded.rows", this.today(), rows + own);
+  }
+  /**
+   * Adds a running copy's tally (usage-batch.ts: one entry per UTC day, at most a few) and returns today's count including it. Entries for
+   * a day more than a week old, or with counts that are not whole numbers, are ignored.
+   */
+  noteBatch(entries) {
     const day = this.today();
-    run(this.sql, "INSERT INTO usage_day (day, worker, durable) VALUES (?, 1, ?) ON CONFLICT(day) DO UPDATE SET worker = worker + 1, durable = durable + excluded.durable", day, durableCalls);
+    for (const e of entries.slice(0, 4)) {
+      if (!Number.isSafeInteger(e.day) || e.day < day - 7 || e.day > day + 1 || !Number.isSafeInteger(e.worker) || e.worker < 0 || !Number.isSafeInteger(e.durable) || e.durable < 0) continue;
+      run(this.sql, "INSERT INTO usage_day (day, worker, durable, rows) VALUES (?, ?, ?, 1) ON CONFLICT(day) DO UPDATE SET worker = worker + excluded.worker, durable = durable + excluded.durable, rows = rows + 1", e.day, e.worker, e.durable);
+    }
     run(this.sql, "DELETE FROM usage_day WHERE day < ?", day - 7);
     return this.snapshot(day);
   }
@@ -2200,7 +2365,7 @@ var UsageMeter = class extends DurableObject3 {
   charge(durableCalls) {
     if (!Number.isSafeInteger(durableCalls) || durableCalls <= 0) return;
     const day = this.today();
-    run(this.sql, "INSERT INTO usage_day (day, worker, durable) VALUES (?, 0, ?) ON CONFLICT(day) DO UPDATE SET durable = durable + excluded.durable", day, durableCalls);
+    run(this.sql, "INSERT INTO usage_day (day, worker, durable, rows) VALUES (?, 0, ?, 1) ON CONFLICT(day) DO UPDATE SET durable = durable + excluded.durable, rows = rows + 1", day, durableCalls);
   }
   /**
    * Charges group-call media sent through the forwarder against this UTC month's budget (ADR-0304 rule 3, ADR-0305 rule 8). `budgetBytes` is the free
@@ -2224,9 +2389,11 @@ var UsageMeter = class extends DurableObject3 {
 };
 
 // src/capabilities.ts
+var sponsorshipOn = /* @__PURE__ */ __name((env) => env.GUESTS !== void 0 && env.OM_SPONSORSHIP !== "0" && admissionHashes(env).length > 0, "sponsorshipOn");
 var wakeOn = /* @__PURE__ */ __name((env) => env.OM_WAKE !== "0", "wakeOn");
 var blobsOn = /* @__PURE__ */ __name((env) => env.BLOBS !== void 0 && env.OM_BLOB_SPOOL !== "0" && admissionHashes(env).length > 0, "blobsOn");
 var recoveryOn = /* @__PURE__ */ __name((env) => env.RECOVERY !== void 0 && env.OM_RECOVERY_STORE !== "0" && admissionHashes(env).length > 0, "recoveryOn");
+var publicationsOn = /* @__PURE__ */ __name((env) => env.PUBLICATIONS !== void 0 && env.OM_PUBLICATIONS !== "0" && admissionHashes(env).length > 0, "publicationsOn");
 var pushOn = /* @__PURE__ */ __name((env) => env.PUSH !== void 0 && env.OM_PUSH !== "0" && admissionHashes(env).length > 0, "pushOn");
 var admissionHashes = /* @__PURE__ */ __name((env) => (env.OM_ADMISSION ?? "").split(",").map((h) => h.trim().toLowerCase()).filter((h) => /^[0-9a-f]{64}$/.test(h)), "admissionHashes");
 var admissionConfigured = /* @__PURE__ */ __name((env) => (env.OM_ADMISSION ?? "").trim() !== "" || env.OM_ADMISSION_REQUIRED === "1", "admissionConfigured");
@@ -2245,7 +2412,7 @@ function capabilitiesDocument(env, recoveryScopeId) {
     provider_id: env.OM_PROVIDER_ID ?? "om-reference-home",
     provider_kinds: ["relay", "key_material", "discovery_relay", "intro_gate", ...blobsOn(env) ? ["blob"] : [], ...recoveryOn(env) ? ["recovery"] : [], ...media === void 0 ? [] : ["media"]],
     durability_class: "durable",
-    features: Object.values(FEATURES).filter((f) => (f !== FEATURES.relayWake || wakeOn(env)) && (f !== FEATURES.admission || admissionHashes(env).length > 0) && (f !== FEATURES.blobSpool || blobsOn(env)) && (f !== FEATURES.relayPush || pushOn(env)) && (f !== FEATURES.relayUsage || usageOn(env)) && (f !== FEATURES.recoveryStore || recoveryOn(env)) && (f !== FEATURES.mediaTurn || media !== void 0) && (f !== FEATURES.mediaSfu || sfuOn(env))).sort(),
+    features: Object.values(FEATURES).filter((f) => (f !== FEATURES.relayWake || wakeOn(env)) && (f !== FEATURES.admission && f !== FEATURES.relayRelease || admissionHashes(env).length > 0) && (f !== FEATURES.blobSpool || blobsOn(env)) && (f !== FEATURES.relayPush || pushOn(env)) && (f !== FEATURES.relayUsage || usageOn(env)) && (f !== FEATURES.recoveryStore || recoveryOn(env)) && (f !== FEATURES.mediaTurn || media !== void 0) && (f !== FEATURES.mediaSfu || sfuOn(env)) && (f !== FEATURES.sponsorship || sponsorshipOn(env)) && (f !== FEATURES.publicationMirror || publicationsOn(env))).sort(),
     ...media === void 0 ? {} : { media },
     api_versions: ["1"],
     health: "healthy",
@@ -2261,6 +2428,7 @@ function capabilitiesDocument(env, recoveryScopeId) {
       max_deposit_capabilities: L.maxDepositCapabilities,
       max_descriptor_bytes: LIMITS.maxDescriptorBytes,
       max_ticket_uses: LIMITS.maxTicketUses,
+      ...sponsorshipOn(env) ? { max_guests: GUEST_LIMITS.maxGuests, max_passes_per_day: GUEST_LIMITS.passesPerDay, guest_grant_seconds: GUEST_LIMITS.grantSeconds, guest_max_queue_items: GUEST_LIMITS.maxQueueItems, guest_max_queue_bytes: GUEST_LIMITS.maxQueueBytes, guest_max_deposit_bytes: GUEST_LIMITS.maxDepositBytes, guest_resources: GUEST_LIMITS.resources } : {},
       ...blobsOn(env) ? { max_blob_spool_bytes: L.maxBlobSpoolBytes, max_blob_bytes: LIMITS.maxBlobBytes, max_blobs: L.maxBlobs, blob_default_retention_seconds: LIMITS.defaultRetentionSeconds } : {},
       ...recoveryOn(env) ? {
         max_recovery_record_bytes: L.maxRecoveryRecordBytes,
@@ -2283,6 +2451,7 @@ function capabilitiesDocument(env, recoveryScopeId) {
         recovery_record_retention_seconds: L.recoveryRecordRetentionSeconds,
         recovery_inbox_retention_seconds: L.recoveryInboxRetentionSeconds
       } : {},
+      ...publicationsOn(env) ? { max_publications: LIMITS.maxPublications, max_publication_bytes: LIMITS.maxPublicationBytes, max_publication_page_bytes: PUBLICATION_PAGE_MAX_BYTES, publication_read_rate: { burst: LIMITS.publicationReadBurst, per_second: LIMITS.publicationReadRefillPerSecond } } : {},
       ...pushOn(env) ? { push_subscriptions_per_queue: PUSH_LIMITS.perQueue, push_subscriptions_per_home: PUSH_LIMITS.perHome, push_lifetime_seconds: PUSH_LIMITS.lifetimeSeconds, push_min_interval_seconds: pushPacing(env).minInterval, push_per_day: pushPacing(env).perDay } : {},
       ...wakeOn(env) ? { wake_sockets_per_queue: LIMITS.maxWakeSockets, wake_auth_seconds: WAKE_AUTH_SECONDS } : {}
     },
@@ -2316,21 +2485,25 @@ var BASE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Cross-Origin-Resource-Policy": "cross-origin",
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Expose-Headers": "Retry-After, ETag",
+  "Access-Control-Expose-Headers": "Retry-After, ETag, OM-Mailbox-Closes-At",
   "Vary": "Origin"
 };
 var preflight = /* @__PURE__ */ __name(() => new Response(null, {
   status: 204,
   headers: { ...BASE_HEADERS, "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS", "Access-Control-Allow-Headers": "authorization, content-type, om-admission, om-ciphertext-digest, if-match, if-none-match, om-request-id", "Access-Control-Max-Age": "86400" }
 }), "preflight");
-function ok(body2, contentType = CBOR) {
-  return new Response(body2.length === 0 ? null : body2, { status: body2.length === 0 ? 204 : 200, headers: { ...BASE_HEADERS, "Content-Type": contentType } });
+function ok(body2, contentType = CBOR, extra = {}) {
+  return new Response(body2.length === 0 ? null : body2, { status: body2.length === 0 ? 204 : 200, headers: { ...extra, ...BASE_HEADERS, "Content-Type": contentType } });
 }
 __name(ok, "ok");
 function okEtag(body2, etag, contentType = CBOR) {
   return new Response(body2.length === 0 ? null : body2, { status: body2.length === 0 ? 204 : 200, headers: { ...BASE_HEADERS, "Content-Type": contentType, ETag: `"${etag}"` } });
 }
 __name(okEtag, "okEtag");
+function notModified(etag) {
+  return new Response(null, { status: 304, headers: { ...BASE_HEADERS, ETag: `"${etag}"` } });
+}
+__name(notModified, "notModified");
 function json2(value) {
   return new Response(JSON.stringify(value), { status: 200, headers: { ...BASE_HEADERS, "Content-Type": "application/json", "Cache-Control": "public, max-age=300" } });
 }
@@ -2346,7 +2519,7 @@ function fail2(name, opts = {}) {
 }
 __name(fail2, "fail");
 function fromReply(r) {
-  return r.ok ? ok(r.body) : fail2(r.error, { ...r.retryAfterSeconds === void 0 ? {} : { retryAfterSeconds: r.retryAfterSeconds }, ...r.detail === void 0 ? {} : { detail: r.detail } });
+  return r.ok ? ok(r.body, CBOR, r.headers) : fail2(r.error, { ...r.retryAfterSeconds === void 0 ? {} : { retryAfterSeconds: r.retryAfterSeconds }, ...r.detail === void 0 ? {} : { detail: r.detail } });
 }
 __name(fromReply, "fromReply");
 var DISCARD_BUDGET = 1024 * 1024;
@@ -2391,6 +2564,60 @@ function bearer(request) {
 }
 __name(bearer, "bearer");
 
+// src/usage-batch.ts
+var USAGE_BATCH_DEFAULT = 16;
+var USAGE_BATCH_MAX_AGE_SECONDS = 30;
+function batchSizeOf(raw) {
+  const n = Number(raw);
+  return raw !== void 0 && raw.trim() !== "" && Number.isSafeInteger(n) && n >= 1 && n <= 256 ? n : USAGE_BATCH_DEFAULT;
+}
+__name(batchSizeOf, "batchSizeOf");
+var UsageBatch = class {
+  constructor(size, maxAgeSeconds = USAGE_BATCH_MAX_AGE_SECONDS) {
+    this.size = size;
+    this.maxAgeSeconds = maxAgeSeconds;
+  }
+  static {
+    __name(this, "UsageBatch");
+  }
+  pending = [];
+  last;
+  sentAt = 0;
+  /**
+   * Counts one request (one Worker request and `durable` routed calls). Returns the entries to send now, already taken out of the
+   * tally, or undefined when the request stays in the tally. `near` is true when the last known state is soft or hard.
+   */
+  add(nowSeconds2, durable, force, near) {
+    const day = Math.floor(nowSeconds2 / DAY);
+    const open4 = this.pending.find((e) => e.day === day);
+    const today = { day, worker: (open4?.worker ?? 0) + 1, durable: (open4?.durable ?? 0) + durable };
+    this.pending = [...this.pending.filter((e) => e.day !== day), today];
+    const send = force || near || this.size <= 1 || this.last === void 0 || this.last.day !== day || today.worker >= this.size || nowSeconds2 - this.sentAt >= this.maxAgeSeconds || this.pending.length > 1;
+    if (!send) return void 0;
+    const out = this.pending;
+    this.pending = [];
+    this.sentAt = nowSeconds2;
+    return out;
+  }
+  /** The meter's answer to a send. */
+  settle(snapshot) {
+    this.last = snapshot;
+  }
+  /** A send that failed: its counts go back into the tally, to be sent with the next one. */
+  restore(entries) {
+    for (const e of entries) {
+      const open4 = this.pending.find((p) => p.day === e.day);
+      this.pending = [...this.pending.filter((p) => p.day !== e.day), { day: e.day, worker: e.worker + (open4?.worker ?? 0), durable: e.durable + (open4?.durable ?? 0) }];
+    }
+  }
+  /** The best figure this copy has for `day`: the meter's last answer plus what is still in the tally. Undefined before any answer for that day. */
+  view(day) {
+    if (this.last === void 0 || this.last.day !== day) return void 0;
+    const open4 = this.pending.find((e) => e.day === day);
+    return { day, worker: this.last.worker + (open4?.worker ?? 0), durable: this.last.durable + (open4?.durable ?? 0), rows: this.last.rows, stored: this.last.stored };
+  }
+};
+
 // src/blobs.ts
 import { DurableObject as DurableObject4 } from "cloudflare:workers";
 var CHUNK = 1024 * 1024;
@@ -2405,9 +2632,11 @@ var BlobSpool = class extends DurableObject4 {
     __name(this, "BlobSpool");
   }
   sql;
+  store;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
     this.sql.exec(SCHEMA2);
   }
   get hard() {
@@ -2441,7 +2670,7 @@ var BlobSpool = class extends DurableObject4 {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.max(Date.now() + 1e3, t * 1e3 + 1e3));
+    await this.store.setAlarm(Math.max(Date.now() + 1e3, t * 1e3 + 1e3));
   }
   async alarm() {
     this.purge(nowSeconds());
@@ -2540,30 +2769,235 @@ var BlobSpool = class extends DurableObject4 {
   }
 };
 
-// src/descriptors.ts
+// src/guests.ts
 import { DurableObject as DurableObject5 } from "cloudflare:workers";
+var DAY2 = 86400;
+var attempt = /* @__PURE__ */ __name((f) => {
+  try {
+    return { ok: true, value: f() };
+  } catch (e) {
+    if (e instanceof HomeError) return { ok: false, error: e.errorName };
+    throw e;
+  }
+}, "attempt");
+var hex2 = /* @__PURE__ */ __name((n) => {
+  const b = new Uint8Array(n);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}, "hex");
+var GuestRegistry = class extends DurableObject5 {
+  static {
+    __name(this, "GuestRegistry");
+  }
+  sql;
+  store;
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS passes (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, minted_at INTEGER NOT NULL, adm TEXT, guest_id TEXT)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS guests (id TEXT PRIMARY KEY, adm TEXT NOT NULL UNIQUE, redeemed_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, removed_at INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS resources (guest_id TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (guest_id, key))");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS days (day INTEGER PRIMARY KEY, redeemed INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS endings (guest_id TEXT PRIMARY KEY, ended_at INTEGER NOT NULL, moved INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0)");
+    if (one(this.sql, "SELECT 1 AS x FROM endings WHERE told = 1") !== void 0) void this.store.setAlarm(Date.now() + 1e3);
+  }
+  /** Owner: one new single-use pass. Only its hash is kept. */
+  mint(passHash, expiresAt, now) {
+    return attempt(() => {
+      this.mintNow(passHash, expiresAt, now);
+      return null;
+    });
+  }
+  mintNow(passHash, expiresAt, now) {
+    this.sql.exec("DELETE FROM passes WHERE expires_at + ? < ? AND adm IS NULL", DAY2, now);
+    const open4 = one(this.sql, "SELECT COUNT(*) AS n FROM passes WHERE adm IS NULL AND expires_at >= ?", now)?.n ?? 0;
+    if (open4 >= GUEST_LIMITS.maxOpenPasses) throw new HomeError("quota");
+    if (expiresAt <= now) throw new HomeError("expired");
+    run(this.sql, "INSERT OR IGNORE INTO passes (hash, expires_at, minted_at) VALUES (?, ?, ?)", passHash, Math.min(expiresAt, now + GUEST_LIMITS.maxPassSeconds), now);
+  }
+  /** A guest redeems a pass with the hash of an admission secret it made itself. A repeat with the same hash answers the same guest. */
+  async redeem(passHash, admHash, now) {
+    const out = attempt(() => this.redeemNow(passHash, admHash, now));
+    if (out.ok) await this.schedule(now, false);
+    return out;
+  }
+  redeemNow(passHash, admHash, now) {
+    const pass = one(this.sql, "SELECT expires_at, adm, guest_id FROM passes WHERE hash = ?", passHash);
+    if (pass === void 0) throw new HomeError("unauthorized");
+    if (pass.adm !== null) {
+      if (pass.adm === admHash && pass.guest_id !== null) {
+        const g = one(this.sql, "SELECT expires_at FROM guests WHERE id = ?", pass.guest_id);
+        if (g !== void 0) return { guest_id: pass.guest_id, expires_at: g.expires_at };
+      }
+      throw new HomeError("spent_token");
+    }
+    if (pass.expires_at < now) throw new HomeError("expired");
+    const day = Math.floor(now / DAY2);
+    const today = one(this.sql, "SELECT redeemed FROM days WHERE day = ?", day)?.redeemed ?? 0;
+    const live = one(this.sql, "SELECT COUNT(*) AS n FROM guests WHERE removed_at IS NULL AND expires_at >= ?", now)?.n ?? 0;
+    if (today >= GUEST_LIMITS.passesPerDay || live >= GUEST_LIMITS.maxGuests) throw new HomeError("quota");
+    const id = hex2(16);
+    const expiresAt = now + GUEST_LIMITS.grantSeconds;
+    run(this.sql, "INSERT INTO guests (id, adm, redeemed_at, expires_at) VALUES (?, ?, ?, ?)", id, admHash, now, expiresAt);
+    run(this.sql, "UPDATE passes SET adm = ?, guest_id = ? WHERE hash = ?", admHash, id, passHash);
+    run(this.sql, "INSERT INTO days (day, redeemed) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET redeemed = redeemed + 1", day);
+    run(this.sql, "DELETE FROM days WHERE day < ?", day - 2);
+    return { guest_id: id, expires_at: expiresAt };
+  }
+  list(now) {
+    return all(this.sql, "SELECT id, redeemed_at, expires_at, removed_at FROM guests ORDER BY redeemed_at DESC LIMIT 64").map((g) => ({ guest_id: g.id, redeemed_at: g.redeemed_at, expires_at: g.expires_at, state: g.removed_at !== null ? "removed" : g.expires_at < now ? "expired" : "live" }));
+  }
+  /** The owner removes a guest. Nothing the guest already holds is closed: deposits and drains continue for the 30-day floor (R-266). */
+  async remove(guestId, now) {
+    run(this.sql, "UPDATE guests SET removed_at = ? WHERE id = ? AND removed_at IS NULL", now, guestId);
+    if (one(this.sql, "SELECT 1 AS x FROM guests WHERE id = ?", guestId) !== void 0) this.ended(guestId, now, false);
+    await this.tell(now);
+  }
+  /**
+   * The guest leaves with its own secret. `moved`: it finished setting up elsewhere and its new route is already published to its contacts
+   * (ADR-0354 decision 8), so its queues answer deposits with a typed `moved` from now on. A guest whose place already ended may still say so.
+   */
+  async release(admHash, now, moved = false) {
+    const g = one(this.sql, "SELECT id FROM guests WHERE adm = ?", admHash);
+    if (g === void 0) return;
+    run(this.sql, "UPDATE guests SET removed_at = ? WHERE id = ? AND removed_at IS NULL", now, g.id);
+    this.ended(g.id, now, moved);
+    await this.tell(now);
+  }
+  /** Records that a guest's place ended: the earliest end counts, and `moved` only ever turns on. Either change has to be told again. */
+  ended(guestId, at, moved) {
+    run(this.sql, `INSERT INTO endings (guest_id, ended_at, moved, told) VALUES (?, ?, ?, 0) ON CONFLICT(guest_id) DO UPDATE SET
+      told = CASE WHEN excluded.ended_at < endings.ended_at OR excluded.moved > endings.moved THEN 0 ELSE endings.told END,
+      ended_at = MIN(endings.ended_at, excluded.ended_at), moved = MAX(endings.moved, excluded.moved)`, guestId, at, moved ? 1 : 0);
+  }
+  /**
+   * Tells everything made by every guest whose place ended (and that has not been told) when it closes, and its queues whether the guest
+   * moved. Grants that ran out are noticed here too. What cannot be reached now is tried again by the alarm, so the floor never depends on one call.
+   */
+  async tell(now) {
+    for (const g of all(this.sql, "SELECT id, expires_at FROM guests WHERE expires_at <= ? AND id NOT IN (SELECT guest_id FROM endings)", now)) this.ended(g.id, g.expires_at, false);
+    let failed = false;
+    for (const e of all(this.sql, "SELECT guest_id, ended_at, moved FROM endings WHERE told < 2 LIMIT 16")) {
+      try {
+        for (const r of all(this.sql, "SELECT key FROM resources WHERE guest_id = ?", e.guest_id)) await this.tellOne(r.key, e);
+        run(this.sql, "UPDATE endings SET told = 2 WHERE guest_id = ? AND ended_at = ? AND moved = ?", e.guest_id, e.ended_at, e.moved);
+      } catch {
+        failed = true;
+      }
+    }
+    await this.schedule(now, failed);
+  }
+  /** A resource key names its kind: `q:` queue, `k:` key pool, `d:` descriptor, `i:` introduction service. */
+  async tellOne(key, e) {
+    const { QUEUES, KEYS, DESCRIPTORS, INTRO } = this.env;
+    if (key.startsWith("q:")) await QUEUES.get(QUEUES.idFromName(key)).guestEnded(e.ended_at, e.moved === 1, e.guest_id);
+    else if (key.startsWith("k:")) await KEYS.get(KEYS.idFromName(key)).guestEnded(e.ended_at, e.guest_id);
+    else if (key.startsWith("d:")) await DESCRIPTORS.get(DESCRIPTORS.idFromName(key)).guestEnded(e.ended_at, e.guest_id);
+    else if (key.startsWith("i:")) await INTRO.get(INTRO.idFromName(key)).guestEnded(e.ended_at, e.guest_id);
+  }
+  /** The next moment something has to be told: a grant running out, or a retry of something that could not be reached. */
+  async schedule(now, retry) {
+    const waiting = one(this.sql, "SELECT 1 AS x FROM endings WHERE told < 2") !== void 0;
+    const next = one(this.sql, "SELECT MIN(expires_at) AS t FROM guests WHERE expires_at > ? AND id NOT IN (SELECT guest_id FROM endings)", now)?.t ?? void 0;
+    const due = retry || waiting ? now + 60 : next;
+    if (due === void 0) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.store.setAlarm(due * 1e3 + 1e3);
+  }
+  async alarm() {
+    await this.tell(Math.floor(Date.now() / 1e3));
+  }
+  /** May this admission secret create this resource? Answers the guest's id if so. A new resource counts against the guest's budget; the same one again is free. */
+  admit(admHash, key, now) {
+    const g = one(this.sql, "SELECT id, expires_at, removed_at FROM guests WHERE adm = ?", admHash);
+    if (g === void 0 || g.removed_at !== null || g.expires_at < now) return false;
+    if (one(this.sql, "SELECT 1 AS x FROM resources WHERE guest_id = ? AND key = ?", g.id, key) !== void 0) return g.id;
+    const n = one(this.sql, "SELECT COUNT(*) AS n FROM resources WHERE guest_id = ?", g.id)?.n ?? 0;
+    if (n >= GUEST_LIMITS.resources) return false;
+    run(this.sql, "INSERT INTO resources (guest_id, key) VALUES (?, ?)", g.id, key);
+    return g.id;
+  }
+};
+
+// src/descriptors.ts
+import { DurableObject as DurableObject6 } from "cloudflare:workers";
+
+// src/guest-made.ts
+function noteMaker(sql, maker) {
+  if (getMeta(sql, "maker") === maker) return;
+  setMeta(sql, "maker", maker);
+  run(sql, "DELETE FROM meta WHERE k = 'closes_at'");
+}
+__name(noteMaker, "noteMaker");
+function noteEnding(sql, endedAt, guestId) {
+  if (metaString(sql, "owner") === void 0) return false;
+  const maker = metaString(sql, "maker");
+  if (maker !== void 0 && maker !== guestId) return false;
+  const at = endedAt + GUEST_LIMITS.closureFloorSeconds;
+  const known = closesAt(sql);
+  setMeta(sql, "closes_at", known === void 0 ? at : Math.min(known, at));
+  return true;
+}
+__name(noteEnding, "noteEnding");
+function closesAt(sql) {
+  const at = metaNumber(sql, "closes_at", -1);
+  return at < 0 ? void 0 : at;
+}
+__name(closesAt, "closesAt");
+function closed(sql) {
+  const at = closesAt(sql);
+  return at !== void 0 && nowSeconds() >= at;
+}
+__name(closed, "closed");
+
+// src/descriptors.ts
 var SCHEMA3 = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
 CREATE TABLE IF NOT EXISTS ops (request_id TEXT PRIMARY KEY, fp TEXT NOT NULL, expires_at INTEGER NOT NULL);
 `;
-var DescriptorStore = class extends DurableObject5 {
+var DescriptorStore = class extends DurableObject6 {
   static {
     __name(this, "DescriptorStore");
   }
   sql;
+  store;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
     this.sql.exec(SCHEMA3);
   }
   async schedule() {
     const until = metaNumber(this.sql, "keep_until", 0);
-    if (until > 0) await this.ctx.storage.setAlarm(until * 1e3 + LIMITS.skewSeconds * 1e3);
+    const closes = metaNumber(this.sql, "revoked") === 1 ? void 0 : closesAt(this.sql);
+    const due = [until > 0 ? until + LIMITS.skewSeconds : void 0, closes].filter((t) => t !== void 0);
+    if (due.length > 0) await this.store.setAlarm(Math.min(...due) * 1e3);
+  }
+  /** The guest who made this descriptor has left (guests.ts): it stays for the 30-day floor, then is revoked (R-266). */
+  async guestEnded(endedAt, guestId) {
+    if (noteEnding(this.sql, endedAt, guestId)) await this.schedule();
+  }
+  closeIfDue() {
+    if (metaNumber(this.sql, "revoked") !== 1 && closed(this.sql)) this.tombstone();
+  }
+  tombstone() {
+    setMeta(this.sql, "revoked", 1);
+    run(this.sql, "DELETE FROM meta WHERE k = 'body'");
+    if (metaNumber(this.sql, "keep_until", 0) === 0) setMeta(this.sql, "keep_until", nowSeconds() + LIMITS.maxDescriptorSeconds);
   }
   async alarm() {
-    if (metaNumber(this.sql, "keep_until", 0) + LIMITS.skewSeconds <= nowSeconds()) {
+    this.closeIfDue();
+    const until = metaNumber(this.sql, "keep_until", 0);
+    if (until > 0 && until + LIMITS.skewSeconds <= nowSeconds()) {
       await this.ctx.storage.deleteAll();
+      await this.store.emptied();
+      this.sql.exec(SCHEMA3);
+      return;
     }
+    await this.schedule();
   }
   async auth(cap, claim) {
     const h = await capHash(cap);
@@ -2575,13 +3009,15 @@ var DescriptorStore = class extends DurableObject5 {
     }
     if (owner !== h) throw new HomeError("unauthorized");
   }
-  put(cap, req) {
+  put(cap, req, maker = "") {
     return reply(async () => {
       const fp = await fingerprint(req.body, new TextEncoder().encode(String(req.expiresAt)));
       const rid = await fingerprint(req.requestId);
       const prior = one(this.sql, "SELECT fp FROM ops WHERE request_id = ?", rid);
+      this.closeIfDue();
       await this.auth(cap, true);
       if (metaNumber(this.sql, "revoked") === 1) throw new HomeError("revoked");
+      noteMaker(this.sql, maker);
       if (prior) {
         if (prior.fp !== fp) throw new HomeError("invalid_request", { hint: "request_id reused with different operation" });
         return new Uint8Array(0);
@@ -2602,6 +3038,7 @@ var DescriptorStore = class extends DurableObject5 {
   /** Public read. Missing, expired and revoked are all `not_found`, so a reader learns nothing about a revoked invite. */
   get() {
     return reply(() => {
+      this.closeIfDue();
       const now = nowSeconds();
       const t = takeToken(metaNumber(this.sql, "read_tokens", LIMITS.descriptorReadBurst), metaNumber(this.sql, "read_at", now), now, LIMITS.descriptorReadBurst, 1 / LIMITS.descriptorReadRefillSeconds);
       setMeta(this.sql, "read_tokens", t.tokens);
@@ -2613,12 +3050,11 @@ var DescriptorStore = class extends DurableObject5 {
       return Promise.resolve(encodeDescriptorGet({ body: new Uint8Array(body2), expiresAt }));
     });
   }
-  revoke(cap) {
+  revoke(cap, maker = "") {
     return reply(async () => {
       await this.auth(cap, true);
-      setMeta(this.sql, "revoked", 1);
-      run(this.sql, "DELETE FROM meta WHERE k = 'body'");
-      if (metaNumber(this.sql, "keep_until", 0) === 0) setMeta(this.sql, "keep_until", nowSeconds() + LIMITS.maxDescriptorSeconds);
+      noteMaker(this.sql, maker);
+      this.tombstone();
       await this.schedule();
       return new Uint8Array(0);
     });
@@ -2626,7 +3062,7 @@ var DescriptorStore = class extends DurableObject5 {
 };
 
 // src/intro.ts
-import { DurableObject as DurableObject6 } from "cloudflare:workers";
+import { DurableObject as DurableObject7 } from "cloudflare:workers";
 
 // src/mailbox.ts
 var MAILBOX_SCHEMA = `
@@ -2715,14 +3151,16 @@ var SCHEMA4 = `${MAILBOX_SCHEMA}
 CREATE TABLE IF NOT EXISTS tickets (id BLOB PRIMARY KEY, expires_at INTEGER NOT NULL, max_uses INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, payload_limit INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uses (ticket_id BLOB NOT NULL, fp TEXT NOT NULL, PRIMARY KEY (ticket_id, fp));
 `;
-var IntroGate = class extends DurableObject6 {
+var IntroGate = class extends DurableObject7 {
   static {
     __name(this, "IntroGate");
   }
   sql;
+  store;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
     this.sql.exec(SCHEMA4);
   }
   get hard() {
@@ -2731,19 +3169,30 @@ var IntroGate = class extends DurableObject6 {
   async schedule() {
     const t = nextExpiry(this.sql);
     const tickets = one(this.sql, "SELECT MIN(expires_at) AS t FROM tickets")?.t ?? void 0;
-    const soonest = [t, tickets].filter((x) => x !== void 0);
+    const soonest = [t, tickets, closesAt(this.sql)].filter((x) => x !== void 0);
     if (soonest.length === 0) {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.max(Date.now() + 1e3, Math.min(...soonest) * 1e3 + 1e3));
+    await this.store.setAlarm(Math.max(Date.now() + 1e3, Math.min(...soonest) * 1e3 + 1e3));
   }
   async alarm() {
     const now = nowSeconds();
+    if (closed(this.sql)) {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      await this.store.emptied();
+      this.sql.exec(SCHEMA4);
+      return;
+    }
     purgeExpired(this.sql, now);
     run(this.sql, "DELETE FROM uses WHERE ticket_id IN (SELECT id FROM tickets WHERE expires_at + ? < ?)", LIMITS.skewSeconds, now);
     run(this.sql, "DELETE FROM tickets WHERE expires_at + ? < ?", LIMITS.skewSeconds, now);
     await this.schedule();
+  }
+  /** The guest who made this service has left (guests.ts): it works for the 30-day floor, then closes and keeps nothing (R-266). */
+  async guestEnded(endedAt, guestId) {
+    if (noteEnding(this.sql, endedAt, guestId)) await this.schedule();
   }
   /** Recipient authority over this service: first use claims it, every later use must present the same capability. */
   async serviceAuth(cap, claim) {
@@ -2756,7 +3205,7 @@ var IntroGate = class extends DurableObject6 {
     }
     if (owner !== h) throw new HomeError("unauthorized");
   }
-  issueTickets(cap, req) {
+  issueTickets(cap, req, maker = "") {
     return reply(async () => {
       let params;
       try {
@@ -2767,7 +3216,9 @@ var IntroGate = class extends DurableObject6 {
       const count2 = req.count ?? 1;
       if (count2 < 1 || count2 > 16) throw new HomeError("invalid_request");
       if (params.ttlSeconds < 1 || params.ttlSeconds > LIMITS.maxTicketSeconds || params.maxUses < 1 || params.maxUses > LIMITS.maxTicketUses || params.payloadLimitBytes < 1 || params.payloadLimitBytes > LIMITS.maxTicketPayload) throw new HomeError("policy_denied");
+      if (closed(this.sql)) throw new HomeError("revoked");
       await this.serviceAuth(cap, true);
+      noteMaker(this.sql, maker);
       const prefix = cap.slice(0, 8);
       const now = nowSeconds();
       const active = one(this.sql, "SELECT COUNT(*) AS n FROM tickets WHERE revoked = 0 AND expires_at + ? >= ?", LIMITS.skewSeconds, now)?.n ?? 0;
@@ -2818,6 +3269,7 @@ var IntroGate = class extends DurableObject6 {
         }
       })();
       if (mr?.kind !== "message_request") throw new HomeError("invalid_request");
+      if (closed(this.sql)) throw new HomeError("admission_denied");
       const ticket = one(
         this.sql,
         "SELECT expires_at, max_uses, used, payload_limit, revoked FROM tickets WHERE id = ?",
@@ -2848,6 +3300,7 @@ var IntroGate = class extends DurableObject6 {
   /** Drain accepted requests with sequence greater than `after`; items at or below `after` are acknowledged and deleted. */
   drain(req) {
     return reply(async () => {
+      if (closed(this.sql)) throw new HomeError("revoked");
       await this.serviceAuth(req.cap, false);
       const after = req.after ?? 0;
       run(this.sql, "DELETE FROM items WHERE seq <= ?", after);
@@ -2860,21 +3313,26 @@ var IntroGate = class extends DurableObject6 {
 };
 
 // src/keys.ts
-import { DurableObject as DurableObject7 } from "cloudflare:workers";
+import { DurableObject as DurableObject8 } from "cloudflare:workers";
 var SCHEMA5 = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
 CREATE TABLE IF NOT EXISTS prekeys (id INTEGER PRIMARY KEY AUTOINCREMENT, kind INTEGER NOT NULL, item BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS ops (request_id TEXT PRIMARY KEY, fp TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS fetch_caps (h TEXT PRIMARY KEY, tokens REAL NOT NULL, tokens_at INTEGER NOT NULL);
 `;
-var KeyPool = class extends DurableObject7 {
+var KeyPool = class extends DurableObject8 {
   static {
     __name(this, "KeyPool");
   }
   sql;
+  store;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
+    this.init();
+  }
+  init() {
     this.sql.exec(SCHEMA5);
     if (!all(this.sql, "SELECT name FROM pragma_table_info('prekeys')").some((c) => c.name === "gen")) {
       this.sql.exec("ALTER TABLE prekeys ADD COLUMN gen INTEGER NOT NULL DEFAULT 0");
@@ -2882,6 +3340,32 @@ var KeyPool = class extends DurableObject7 {
   }
   get hard() {
     return this.env.OM_HARD_FREE_TIER === "1";
+  }
+  notClosed() {
+    if (closed(this.sql)) throw new HomeError("revoked");
+  }
+  /** The guest who made this pool has left (guests.ts): it keeps working for the 30-day floor, then closes (R-266). */
+  async guestEnded(endedAt, guestId) {
+    if (noteEnding(this.sql, endedAt, guestId)) await this.store.setAlarm(Math.max(Date.now() + 1e3, (closesAt(this.sql) ?? 0) * 1e3 + 1e3));
+  }
+  /** Closing drops everything but the closing time; that tombstone is swept after the retry horizon, like a retired queue's. */
+  async alarm() {
+    const at = closesAt(this.sql);
+    if (at === void 0) return;
+    const sweep = at + LIMITS.idempotencySeconds;
+    if (nowSeconds() >= sweep) {
+      await this.ctx.storage.deleteAll();
+      await this.store.emptied();
+      this.init();
+      return;
+    }
+    if (closed(this.sql)) {
+      run(this.sql, "DELETE FROM prekeys");
+      run(this.sql, "DELETE FROM fetch_caps");
+      run(this.sql, "DELETE FROM ops");
+      run(this.sql, "DELETE FROM meta WHERE k <> 'closes_at'");
+    }
+    await this.store.setAlarm((closed(this.sql) ? sweep : at) * 1e3 + 1e3);
   }
   /** key_publish_cap: the first publish for a DeviceID claims it; every later publish/revoke must present the same capability. */
   async publishAuth(cap, claim) {
@@ -2894,12 +3378,14 @@ var KeyPool = class extends DurableObject7 {
     }
     if (owner !== h) throw new HomeError("unauthorized");
   }
-  publish(cap, deviceId, req) {
+  publish(cap, deviceId, req, maker = "") {
     return reply(async () => {
       const fp = await fingerprint(req.bundle, ...req.opks, ...req.pqopks);
       const rid = await fingerprint(req.requestId);
       const prior = one(this.sql, "SELECT fp FROM ops WHERE request_id = ?", rid);
+      this.notClosed();
       await this.publishAuth(cap, true);
+      noteMaker(this.sql, maker);
       if (prior) {
         if (prior.fp !== fp) throw new HomeError("invalid_request", { hint: "request_id reused with different operation" });
         return new Uint8Array(0);
@@ -2935,6 +3421,7 @@ var KeyPool = class extends DurableObject7 {
    */
   grantFetch(cap, caps) {
     return reply(async () => {
+      this.notClosed();
       await this.publishAuth(cap, false);
       const now = nowSeconds();
       const have = one(this.sql, "SELECT COUNT(*) AS n FROM fetch_caps")?.n ?? 0;
@@ -2955,6 +3442,7 @@ var KeyPool = class extends DurableObject7 {
    */
   fetchItems(cap) {
     return reply(async () => {
+      this.notClosed();
       const h = await capHash(cap);
       const granted = one(this.sql, "SELECT tokens, tokens_at FROM fetch_caps WHERE h = ?", h);
       if (!granted) throw new HomeError("unauthorized");
@@ -2964,8 +3452,8 @@ var KeyPool = class extends DurableObject7 {
       const items = [bundle];
       const refill = 1 / LIMITS.fetchRefillSeconds;
       const device = takeToken(metaNumber(this.sql, "tokens", LIMITS.fetchBurst), metaNumber(this.sql, "tokens_at", now), now, LIMITS.fetchBurst, refill);
-      const held = takeToken(granted.tokens, granted.tokens_at, now, LIMITS.fetchBurst, refill);
-      if (device.allowed && held.allowed) {
+      const held2 = takeToken(granted.tokens, granted.tokens_at, now, LIMITS.fetchBurst, refill);
+      if (device.allowed && held2.allowed) {
         for (const kind2 of [1, 2]) {
           const row = one(this.sql, "SELECT id, item FROM prekeys WHERE kind = ? ORDER BY id LIMIT 1", kind2);
           if (!row) continue;
@@ -2974,7 +3462,7 @@ var KeyPool = class extends DurableObject7 {
         }
         setMeta(this.sql, "tokens", device.tokens);
         setMeta(this.sql, "tokens_at", now);
-        run(this.sql, "UPDATE fetch_caps SET tokens = ?, tokens_at = ? WHERE h = ?", held.tokens, now, h);
+        run(this.sql, "UPDATE fetch_caps SET tokens = ?, tokens_at = ? WHERE h = ?", held2.tokens, now, h);
       }
       return encodeKeyFetchResponse({ items });
     });
@@ -2982,6 +3470,7 @@ var KeyPool = class extends DurableObject7 {
   /** Best-effort cleanup after rotation or compromise: idempotent, and never evidence that an older generation is safe (PC-K06). */
   revokeGeneration(cap, generation) {
     return reply(async () => {
+      this.notClosed();
       await this.publishAuth(cap, false);
       if (metaNumber(this.sql, "bundle_generation", -1) === generation) {
         run(this.sql, "DELETE FROM meta WHERE k = 'bundle'");
@@ -3002,7 +3491,7 @@ function getBundle(sql) {
 __name(getBundle, "getBundle");
 
 // src/queue.ts
-import { DurableObject as DurableObject8 } from "cloudflare:workers";
+import { DurableObject as DurableObject9 } from "cloudflare:workers";
 
 // src/rules.ts
 function depositCapStatus(cap, queue, now) {
@@ -3032,16 +3521,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS dcaps_id ON dcaps (id);
 `;
 var MAX_GRANT_SECONDS = LIMITS.maxRetentionSeconds * 4;
 var IDLE_SECONDS = Math.max(400 * DAY, MAX_GRANT_SECONDS + 14 * DAY);
-var MailboxQueue = class extends DurableObject8 {
+var MailboxQueue = class extends DurableObject9 {
   static {
     __name(this, "MailboxQueue");
   }
   sql;
+  store;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
     this.sql.exec(SCHEMA6);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(WAKE_PING, WAKE_PONG));
+  }
+  /** A queue a hosted guest made (ADR-0354) keeps the guest's small limits for its whole life. */
+  get guest() {
+    return metaNumber(this.sql, "guest", 0) === 1;
   }
   get hard() {
     return this.env.OM_HARD_FREE_TIER === "1";
@@ -3066,6 +3561,28 @@ var MailboxQueue = class extends DurableObject8 {
     const day = metaNumber(this.sql, "active_day", -1);
     if (day < 0 || !this.exists()) return void 0;
     return (day + 1) * DAY + Math.max(IDLE_SECONDS, metaNumber(this.sql, "grant_horizon", 0) + 14 * DAY);
+  }
+  /** A guest's queue whose place ended closes at the end of the 30-day floor (R-266); any other queue never closes this way. */
+  closesAt() {
+    const at = metaNumber(this.sql, "closes_at", -1);
+    return at < 0 || !this.exists() ? void 0 : at;
+  }
+  /**
+   * The guest registry says this guest's place ended at `endedAt` (removed, left, or the grant ran out). The queue keeps taking deposits and
+   * serving drains until the 30-day floor is over, says so on every drain, and then retires (the typed closed answer, `revoked`). `moved`:
+   * the guest finished setting up elsewhere, so deposits are answered `moved` and the sender uses the newer route the contact already sent it
+   * (never a pointer from here: a Home's word is not a route). Only a queue a guest made listens: an owner's queue is never closed this way.
+   */
+  async guestEnded(endedAt, moved, guestId) {
+    if (!this.guest || this.retired() || !this.exists()) return;
+    const maker = metaString(this.sql, "maker");
+    if (maker !== void 0 && maker !== guestId) return;
+    const known = metaNumber(this.sql, "ended_at", -1);
+    const at = known < 0 ? endedAt : Math.min(known, endedAt);
+    setMeta(this.sql, "ended_at", at);
+    setMeta(this.sql, "closes_at", at + GUEST_LIMITS.closureFloorSeconds);
+    if (moved) setMeta(this.sql, "moved", 1);
+    await this.schedule();
   }
   /**
    * Retires the queue: everything it held goes (items, replay rows, receive and admin hashes, grants) and only a tombstone of
@@ -3107,12 +3624,12 @@ var MailboxQueue = class extends DurableObject8 {
     run(this.sql, "DELETE FROM ops WHERE rowid <= (SELECT MAX(rowid) FROM ops) - ?", LIMITS.maxReplayRows);
   }
   async schedule() {
-    const due = this.retired() ? metaNumber(this.sql, "tomb_until") : [nextExpiry(this.sql), this.idleAt()].reduce((m, t) => t === void 0 ? m : m === void 0 ? t : Math.min(m, t), void 0);
+    const due = this.retired() ? metaNumber(this.sql, "tomb_until") : [nextExpiry(this.sql), this.idleAt(), this.closesAt()].reduce((m, t) => t === void 0 ? m : m === void 0 ? t : Math.min(m, t), void 0);
     if (due === void 0) {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.max(Date.now() + 1e3, due * 1e3 + 1e3));
+    await this.store.setAlarm(Math.max(Date.now() + 1e3, due * 1e3 + 1e3));
   }
   async alarm() {
     const now = nowSeconds();
@@ -3120,11 +3637,13 @@ var MailboxQueue = class extends DurableObject8 {
       if (now >= metaNumber(this.sql, "tomb_until")) {
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
+        await this.store.emptied();
       } else await this.schedule();
       return;
     }
     const idle = this.idleAt();
-    if (idle !== void 0 && now >= idle) {
+    const closes = this.closesAt();
+    if (idle !== void 0 && now >= idle || closes !== void 0 && now >= closes) {
       this.ctx.storage.transactionSync(() => {
         this.retireNow(now);
       });
@@ -3136,7 +3655,7 @@ var MailboxQueue = class extends DurableObject8 {
     await this.schedule();
   }
   // ---------------------------------------------------------------------------------------------------- create
-  create(req) {
+  create(req, guest = false, maker = "") {
     return reply(async () => {
       const fp = await fingerprint(req.receiveCap, req.depositCap, req.adminCap ?? new Uint8Array(0));
       const done = await this.replay(req.requestId, fp);
@@ -3150,6 +3669,8 @@ var MailboxQueue = class extends DurableObject8 {
         setMeta(this.sql, "receive", rh);
         setMeta(this.sql, "generation", 0);
         if (ah !== void 0) setMeta(this.sql, "admin", ah);
+        if (guest) setMeta(this.sql, "guest", 1);
+        if (maker !== "") setMeta(this.sql, "maker", maker);
         run(this.sql, "INSERT INTO dcaps (hash, id, generation, tokens, tokens_at) VALUES (?, ?, 0, ?, ?)", dh, randomBytes(16), LIMITS.depositBurst, nowSeconds());
       }
       this.touch();
@@ -3187,7 +3708,8 @@ var MailboxQueue = class extends DurableObject8 {
         if (!this.exists() || !cap) throw full();
         const status = depositCapStatus({ revoked: cap.revoked === 1, expiresAt: cap.expires_at, generation: cap.generation }, { current: metaNumber(this.sql, "generation"), overlapUntil: metaNumber(this.sql, "overlap_until") }, now);
         if (status !== "ok") throw new HomeError(status);
-        if (bytes.length > LIMITS.maxDepositBytes) throw new HomeError("payload_too_large");
+        if (metaNumber(this.sql, "moved", 0) === 1) throw new HomeError("moved");
+        if (bytes.length > (this.guest ? GUEST_LIMITS.maxDepositBytes : LIMITS.maxDepositBytes)) throw new HomeError("payload_too_large");
         if (view === void 0) throw new HomeError("invalid_request", { hint: "not a sealed delivery envelope or message request" });
         let expiresAt = now + LIMITS.defaultRetentionSeconds;
         if (view.kind === "sealed") {
@@ -3206,7 +3728,7 @@ var MailboxQueue = class extends DurableObject8 {
           if (!t.allowed) throw new HomeError("rate_limited", { retryAfterSeconds: t.waitSeconds });
           run(this.sql, "UPDATE dcaps SET tokens = ?, tokens_at = ? WHERE hash = ?", t.tokens, now, cap.hash);
         }
-        const limits = limitsOf(this.env);
+        const limits = this.guest ? { ...limitsOf(this.env), maxQueueItems: GUEST_LIMITS.maxQueueItems, maxQueueBytes: GUEST_LIMITS.maxQueueBytes } : limitsOf(this.env);
         const q = enqueue(this.sql, { bytes, fp: wrapperFp, tupleKey, expiresAt, capHash: cap.hash, hard: this.hard, maxItems: limits.maxQueueItems, maxBytes: limits.maxQueueBytes });
         this.touch();
         const out = encodeDepositReceipt({ itemId: q.id, seq: q.seq });
@@ -3235,7 +3757,12 @@ var MailboxQueue = class extends DurableObject8 {
     if (s === "previous_expired") throw new HomeError(forAck ? "stale_generation" : "revoked");
     throw new HomeError("unauthorized");
   }
-  drain(req) {
+  async drain(req) {
+    const r = await this.drainPage(req);
+    const closes = this.closesAt();
+    return r.ok && closes !== void 0 ? { ...r, headers: { [MAILBOX_CLOSES_HEADER]: String(closes) } } : r;
+  }
+  drainPage(req) {
     return reply(async () => {
       await this.receiveAuth(req.cap, false);
       const now = nowSeconds();
@@ -3427,7 +3954,7 @@ var MailboxQueue = class extends DurableObject8 {
         if (done) return done;
         const count2 = one(this.sql, "SELECT COUNT(*) AS n FROM dcaps WHERE revoked = 0")?.n ?? 0;
         const rows = one(this.sql, "SELECT COUNT(*) AS n FROM dcaps")?.n ?? 0;
-        if (count2 >= limitsOf(this.env).maxDepositCapabilities || rows >= LIMITS.maxCapabilityRows) throw new HomeError("quota", { detail: quotaDetail(4, this.hard) });
+        if (count2 >= (this.guest ? GUEST_LIMITS.maxDepositCapabilities : limitsOf(this.env).maxDepositCapabilities) || rows >= LIMITS.maxCapabilityRows) throw new HomeError("quota", { detail: quotaDetail(4, this.hard) });
         const now = nowSeconds();
         const expiresAt = req.ttlSeconds === void 0 ? null : now + Math.min(req.ttlSeconds, LIMITS.maxRetentionSeconds * 4);
         run(
@@ -3478,9 +4005,90 @@ var MailboxQueue = class extends DurableObject8 {
 };
 var adminCapPrefix = /* @__PURE__ */ __name((cap) => cap.slice(0, 16), "adminCapPrefix");
 
-// src/recovery.ts
-import { DurableObject as DurableObject9 } from "cloudflare:workers";
+// src/publications.ts
+import { DurableObject as DurableObject10 } from "cloudflare:workers";
 var SCHEMA7 = `
+CREATE TABLE IF NOT EXISTS publications (id BLOB PRIMARY KEY, owner_hash TEXT NOT NULL, len INTEGER NOT NULL, deleted INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pages (id BLOB NOT NULL, log TEXT NOT NULL, page INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (id, log, page));
+`;
+var startsWith = /* @__PURE__ */ __name((long, short) => long.length >= short.length && equalBytes(long.subarray(0, short.length), short), "startsWith");
+var PublicationMirror = class extends DurableObject10 {
+  static {
+    __name(this, "PublicationMirror");
+  }
+  sql;
+  /** Read buckets by publication, in memory only: a read writes no row, and an evicted object starts full again. */
+  reads = /* @__PURE__ */ new Map();
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = metered(ctx, env).sql;
+    this.sql.exec(SCHEMA7);
+  }
+  publication(id) {
+    return one(this.sql, "SELECT owner_hash, len, deleted FROM publications WHERE id = ?", id);
+  }
+  page(id, log, page2) {
+    const row = one(this.sql, "SELECT bytes FROM pages WHERE id = ? AND log = ? AND page = ?", id, log, page2);
+    return row === void 0 ? void 0 : new Uint8Array(row.bytes);
+  }
+  /**
+   * Writes one page. The same bytes again, or a leading part of what is stored, succeed and change nothing (a retry). The last page of a
+   * log may grow; a new page must be the next one. Anything else is `stale_generation`. The value is the stored page's SHA-256.
+   */
+  put(id, log, page2, cap, bytes) {
+    return reply(async () => {
+      const owner = await capHash(cap);
+      const pub = this.publication(id);
+      if (pub?.deleted === 1) throw new HomeError("revoked");
+      if (pub !== void 0 && pub.owner_hash !== owner) throw new HomeError("unauthorized");
+      const stored = this.page(id, log, page2);
+      if (stored !== void 0 && startsWith(stored, bytes)) return sha256(stored);
+      const last = one(this.sql, "SELECT MAX(page) AS p FROM pages WHERE id = ? AND log = ?", id, log)?.p ?? -1;
+      if (stored === void 0 ? page2 !== last + 1 : page2 !== last || !startsWith(bytes, stored)) throw new HomeError("stale_generation");
+      if (pub === void 0 && all(this.sql, "SELECT 1 FROM publications WHERE deleted = 0").length >= LIMITS.maxPublications) throw new HomeError("quota", { detail: quotaDetail(4, this.env.OM_HARD_FREE_TIER === "1") });
+      const len = (pub?.len ?? 0) + bytes.length - (stored?.length ?? 0);
+      if (len > LIMITS.maxPublicationBytes) throw new HomeError("quota", { detail: quotaDetail(4, this.env.OM_HARD_FREE_TIER === "1") });
+      this.ctx.storage.transactionSync(() => {
+        run(this.sql, "INSERT INTO publications (id, owner_hash, len, deleted) VALUES (?, ?, ?, 0) ON CONFLICT(id) DO UPDATE SET len = excluded.len", id, owner, len);
+        run(this.sql, "INSERT OR REPLACE INTO pages (id, log, page, bytes) VALUES (?, ?, ?, ?)", id, log, page2, bytes);
+      });
+      return sha256(bytes);
+    });
+  }
+  /** Public read. An absent and a deleted publication are both `not_found`. */
+  get(id, log, page2) {
+    return reply(() => {
+      const bytes = this.page(id, log, page2);
+      const key = toBase64Url(id);
+      if (bytes === void 0 && this.publication(id)?.deleted !== 0) throw new HomeError("not_found");
+      const now = nowSeconds();
+      const bucket = this.reads.get(key) ?? { tokens: LIMITS.publicationReadBurst, at: now };
+      const t = takeToken(bucket.tokens, bucket.at, now, LIMITS.publicationReadBurst, LIMITS.publicationReadRefillPerSecond);
+      this.reads.set(key, { tokens: t.tokens, at: now });
+      if (!t.allowed) throw new HomeError("rate_limited", { retryAfterSeconds: t.waitSeconds });
+      if (bytes === void 0) throw new HomeError("not_found");
+      return Promise.resolve(bytes);
+    });
+  }
+  /** Removes every page and leaves the tombstone; also for an id nothing was written to yet. Idempotent. */
+  remove(id, cap) {
+    return reply(async () => {
+      const owner = await capHash(cap);
+      const pub = this.publication(id);
+      if (pub !== void 0 && pub.owner_hash !== owner) throw new HomeError("unauthorized");
+      this.ctx.storage.transactionSync(() => {
+        run(this.sql, "DELETE FROM pages WHERE id = ?", id);
+        run(this.sql, "INSERT INTO publications (id, owner_hash, len, deleted) VALUES (?, ?, 0, 1) ON CONFLICT(id) DO UPDATE SET len = 0, deleted = 1", id, owner);
+      });
+      this.reads.delete(toBase64Url(id));
+      return new Uint8Array(0);
+    });
+  }
+};
+
+// src/recovery.ts
+import { DurableObject as DurableObject11 } from "cloudflare:workers";
+var SCHEMA8 = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
 CREATE TABLE IF NOT EXISTS records (locator BLOB PRIMARY KEY, write_hash BLOB NOT NULL, env BLOB NOT NULL, etag BLOB NOT NULL, len INTEGER NOT NULL, put_tokens REAL NOT NULL, put_at INTEGER NOT NULL, get_tokens REAL NOT NULL, get_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS inboxes (inbox_id BLOB PRIMARY KEY, cap_hash BLOB NOT NULL, expires_at INTEGER NOT NULL, drain_tokens REAL NOT NULL, drain_at INTEGER NOT NULL);
@@ -3498,15 +4106,17 @@ var DAY_SECONDS = 86400;
 var HOUR_SECONDS = 3600;
 var EMPTY = new Uint8Array(0);
 var bytesOf = /* @__PURE__ */ __name((v) => new Uint8Array(v), "bytesOf");
-var RecoveryStore = class extends DurableObject9 {
+var RecoveryStore = class extends DurableObject11 {
   static {
     __name(this, "RecoveryStore");
   }
   sql;
+  store;
   constructor(ctx, env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
-    this.sql.exec(SCHEMA7);
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
+    this.sql.exec(SCHEMA8);
     if (!one(this.sql, "SELECT 1 FROM pragma_table_info('reqs') WHERE name = 'item_id'")) {
       run(this.sql, "ALTER TABLE reqs ADD COLUMN item_id BLOB");
     }
@@ -3550,7 +4160,7 @@ var RecoveryStore = class extends DurableObject9 {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.max(Date.now() + 1e3, t * 1e3 + 1e3));
+    await this.store.setAlarm(Math.max(Date.now() + 1e3, t * 1e3 + 1e3));
   }
   async alarm() {
     this.purge(nowSeconds());
@@ -3771,14 +4381,14 @@ var RecoveryStore = class extends DurableObject9 {
       const changed = this.ctx.storage.transactionSync(() => {
         this.remember(rid, fp, EMPTY, now);
         if (!one(this.sql, "SELECT 1 FROM inboxes WHERE inbox_id = ?", inboxId)) return false;
-        const held = one(
+        const held2 = one(
           this.sql,
           "SELECT body_hash, expires_at, item_id FROM reqs WHERE inbox_id = ? AND digest = ?",
           inboxId,
           digest
         );
-        if (held && (!equalBytes(bytesOf(held.body_hash), signedHash) || expires - held.expires_at < DAY_SECONDS)) return false;
-        const existing = held?.item_id ? one(this.sql, "SELECT id FROM items WHERE id = ? AND inbox_id = ?", bytesOf(held.item_id), inboxId) : held && one(this.sql, "SELECT id FROM items WHERE inbox_id = ? AND kind = 1 AND bytes = ?", inboxId, a.signed);
+        if (held2 && (!equalBytes(bytesOf(held2.body_hash), signedHash) || expires - held2.expires_at < DAY_SECONDS)) return false;
+        const existing = held2?.item_id ? one(this.sql, "SELECT id FROM items WHERE id = ? AND inbox_id = ?", bytesOf(held2.item_id), inboxId) : held2 && one(this.sql, "SELECT id FROM items WHERE inbox_id = ? AND kind = 1 AND bytes = ?", inboxId, a.signed);
         if (existing) {
           const id = bytesOf(existing.id);
           run(this.sql, "UPDATE items SET expires_at = ? WHERE id = ? AND inbox_id = ?", expires, id, inboxId);
@@ -3787,7 +4397,7 @@ var RecoveryStore = class extends DurableObject9 {
         }
         const pending = one(this.sql, "SELECT COUNT(*) AS n FROM items WHERE inbox_id = ? AND kind = 1", inboxId)?.n ?? 0;
         if (pending >= LIMITS.recoveryPendingRequests) return false;
-        if (!held) {
+        if (!held2) {
           const counts = one(this.sql, "SELECT COUNT(*) AS total, COUNT(CASE WHEN at > ? THEN 1 END) AS recent FROM reqs WHERE inbox_id = ?", now - DAY_SECONDS, inboxId);
           const maxHeld = LIMITS.recoveryRequestsPerDay * Math.ceil((LIMITS.maxRetentionSeconds + LIMITS.skewSeconds) / DAY_SECONDS);
           if (counts && (counts.recent >= LIMITS.recoveryRequestsPerDay || counts.total >= maxHeld)) return false;
@@ -3863,12 +4473,13 @@ var RecoveryStore = class extends DurableObject9 {
 };
 
 // src/index.ts
-var hex2 = /* @__PURE__ */ __name((b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(""), "hex");
-var queueOf = /* @__PURE__ */ __name((env, cap) => env.QUEUES.get(env.QUEUES.idFromName(`q:${hex2(cap.slice(0, 16))}`)), "queueOf");
-var introOf = /* @__PURE__ */ __name((env, cap) => env.INTRO.get(env.INTRO.idFromName(`i:${hex2(cap.slice(0, 8))}`)), "introOf");
+var hex3 = /* @__PURE__ */ __name((b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(""), "hex");
+var queueOf = /* @__PURE__ */ __name((env, cap) => env.QUEUES.get(env.QUEUES.idFromName(`q:${hex3(cap.slice(0, 16))}`)), "queueOf");
+var introOf = /* @__PURE__ */ __name((env, cap) => env.INTRO.get(env.INTRO.idFromName(`i:${hex3(cap.slice(0, 8))}`)), "introOf");
 var BODY_MAX = LIMITS.maxDepositBytes + 2048;
 var BLOB_BODY_MAX = LIMITS.maxBlobBytes + 2048;
 var spoolOf = /* @__PURE__ */ __name((env) => env.BLOBS?.get(env.BLOBS.idFromName("spool")), "spoolOf");
+var mirrorOf = /* @__PURE__ */ __name((env) => env.PUBLICATIONS?.get(env.PUBLICATIONS.idFromName("mirror")), "mirrorOf");
 var recoveryOf = /* @__PURE__ */ __name((env) => env.RECOVERY?.get(env.RECOVERY.idFromName("store")), "recoveryOf");
 var recoveryScope;
 async function scopeOf(env) {
@@ -3935,10 +4546,105 @@ async function admitted(request, env, only) {
   return ok2;
 }
 __name(admitted, "admitted");
+async function admittedAs(request, env, key) {
+  if (await admitted(request, env)) return "";
+  if (!sponsorshipOn(env) || env.GUESTS === void 0) return false;
+  const h = request.headers.get(ADMISSION_HEADER);
+  if (h === null) return false;
+  let secret;
+  try {
+    secret = fromBase64Url(h.trim());
+  } catch {
+    return false;
+  }
+  if (secret.length !== 32) return false;
+  return env.GUESTS.get(env.GUESTS.idFromName("guests")).admit(await admissionHash(secret), key, nowS());
+}
+__name(admittedAs, "admittedAs");
+var nowS = /* @__PURE__ */ __name(() => Math.floor(Date.now() / 1e3), "nowS");
+var GUEST_ID = /^[0-9a-f]{32}$/;
+var jsonBody = /* @__PURE__ */ __name(async (request, max) => {
+  const b = await readBody(request, max);
+  if (b === void 0) throw new Bad("payload_too_large");
+  try {
+    const v = JSON.parse(new TextDecoder().decode(b));
+    if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Bad("invalid_request");
+    return v;
+  } catch (e) {
+    if (e instanceof Bad) throw e;
+    throw new Bad("invalid_request");
+  }
+}, "jsonBody");
+var hexKey = /* @__PURE__ */ __name((s, len) => typeof s === "string" && s.length === len && /^[0-9a-f]+$/.test(s) ? s : void 0, "hexKey");
+async function guests(request, env, path) {
+  if (!sponsorshipOn(env) || env.GUESTS === void 0) return fail2("not_found");
+  const reg = env.GUESTS.get(env.GUESTS.idFromName("guests"));
+  const m = request.method;
+  const hashOf = /* @__PURE__ */ __name(async (b64) => {
+    if (typeof b64 !== "string") return void 0;
+    try {
+      const raw = fromBase64Url(b64);
+      return raw.length === 24 ? hex3(await sha256(raw)) : void 0;
+    } catch {
+      return void 0;
+    }
+  }, "hashOf");
+  if (path === "/v1/sponsorship/redeem") {
+    if (m !== "POST") return fail2("invalid_request");
+    const b = await jsonBody(request, 512);
+    const pass = await hashOf(b["pass"]);
+    const adm = hexKey(b["admission_hash"], 64);
+    if (pass === void 0 || adm === void 0) return fail2("invalid_request");
+    try {
+      const o = await reg.redeem(pass, adm, nowS());
+      if (!o.ok) return fail2(o.error);
+      const r = o.value;
+      return privateJson({ guest_id: r.guest_id, expires_at: r.expires_at, limits: { queue_items: GUEST_LIMITS.maxQueueItems, queue_bytes: GUEST_LIMITS.maxQueueBytes, deposit_bytes: GUEST_LIMITS.maxDepositBytes, resources: GUEST_LIMITS.resources } });
+    } catch (e) {
+      if (e instanceof HomeError) return fail2(e.errorName);
+      throw e;
+    }
+  }
+  if (path === "/v1/sponsorship/self") {
+    if (m !== "DELETE") return fail2("invalid_request");
+    const moved = new URL(request.url).searchParams.get("moved") === "1";
+    const h = request.headers.get(ADMISSION_HEADER);
+    let secret;
+    try {
+      secret = h === null ? void 0 : fromBase64Url(h.trim());
+    } catch {
+      secret = void 0;
+    }
+    if (secret === void 0 || secret.length !== 32) return fail2("unauthorized");
+    await reg.release(await admissionHash(secret), nowS(), moved);
+    return ok(new Uint8Array(0));
+  }
+  if (!await admitted(request, env)) return fail2("unauthorized");
+  if (path === "/v1/sponsorship/passes") {
+    if (m !== "POST") return fail2("invalid_request");
+    const b = await jsonBody(request, 512);
+    const expires = b["expires_at"];
+    if (typeof expires !== "number" || !Number.isSafeInteger(expires)) return fail2("invalid_request");
+    const pass = new Uint8Array(24);
+    crypto.getRandomValues(pass);
+    const minted = await reg.mint(hex3(await sha256(pass)), expires, nowS());
+    if (!minted.ok) return fail2(minted.error);
+    return privateJson({ pass: toBase64Url(pass) });
+  }
+  if (path === "/v1/sponsorship/guests") return m === "GET" ? privateJson(await reg.list(nowS())) : fail2("invalid_request");
+  const one2 = /^\/v1\/sponsorship\/guests\/([0-9a-f]{32})$/.exec(path);
+  if (one2 !== null && GUEST_ID.test(one2[1] ?? "")) {
+    if (m !== "DELETE") return fail2("invalid_request");
+    await reg.remove(one2[1] ?? "", nowS());
+    return ok(new Uint8Array(0));
+  }
+  return fail2("not_found");
+}
+__name(guests, "guests");
 var SFU_BODY_MAX = 2e4;
 var SFU_OWNER_PATHS = /* @__PURE__ */ new Set([MEDIA_SFU_PATHS.rooms, MEDIA_SFU_PATHS.revoke, MEDIA_SFU_PATHS.add, MEDIA_SFU_PATHS.renew, MEDIA_SFU_PATHS.delete]);
 var SFU_PATHS = new Set(Object.values(MEDIA_SFU_PATHS));
-var roomOf = /* @__PURE__ */ __name((env, roomId) => env.SFU?.get(env.SFU.idFromName(`r:${hex2(roomId)}`)), "roomOf");
+var roomOf = /* @__PURE__ */ __name((env, roomId) => env.SFU?.get(env.SFU.idFromName(`r:${hex3(roomId)}`)), "roomOf");
 async function sfuRoute(request, env, path) {
   if (!sfuOn(env)) return fail2("not_found");
   const m = request.method;
@@ -3994,7 +4700,7 @@ async function sfuRoute(request, env, path) {
 }
 __name(sfuRoute, "sfuRoute");
 var KEY_FETCH_PATH = "/v1/keys/fetch";
-var routedCalls = /* @__PURE__ */ __name((request, path) => request.method !== "OPTIONS" && path.startsWith("/v1/") && path !== KEY_FETCH_PATH && path !== MEDIA_TURN_PATH ? 1 : 0, "routedCalls");
+var routedCalls = /* @__PURE__ */ __name((request, path, env) => request.method !== "OPTIONS" && path.startsWith("/v1/") && path !== KEY_FETCH_PATH && path !== MEDIA_TURN_PATH && path !== RELEASE_PATH && !(path === USAGE_PATH && admissionHashes(env).length > 0) ? 1 : 0, "routedCalls");
 async function chargeCalls(env, made) {
   if (made <= 0 || !usageOn(env) || env.USAGE === void 0) return;
   try {
@@ -4003,17 +4709,36 @@ async function chargeCalls(env, made) {
   }
 }
 __name(chargeCalls, "chargeCalls");
-function addsWork(request, path) {
-  return request.method === "POST" && (path === "/v1/relay/queues" || path === "/v1/relay/deposit" || path === "/v1/intro/requests" || path === "/v1/blobs");
+function heldFrom(request, path) {
+  if (path.startsWith(`${PUBLICATIONS_PATH}/`)) return request.method === "GET" ? 1 : request.method === "PUT" ? 2 : 0;
+  if (request.method !== "POST") return 0;
+  if (path === "/v1/blobs") return 2;
+  return path === "/v1/relay/queues" || path === "/v1/relay/deposit" || path === "/v1/intro/requests" ? 3 : 0;
 }
-__name(addsWork, "addsWork");
+__name(heldFrom, "heldFrom");
+var held = /* @__PURE__ */ __name(() => fail2("quota", { detail: quotaDetail(3, true) }), "held");
+var tally;
 async function count(request, env) {
   if (!usageOn(env) || env.USAGE === void 0) return void 0;
+  const b = tally ??= new UsageBatch(batchSizeOf(env.OM_USAGE_BATCH));
+  const path = new URL(request.url).pathname;
+  const now = Math.floor(Date.now() / 1e3);
+  const day = Math.floor(now / DAY);
+  const seen = b.view(day);
+  const near = seen !== void 0 && classify(seen, ceilings(env)) !== "healthy";
+  const send = b.add(now, routedCalls(request, path, env), path === USAGE_PATH, near);
+  if (send === void 0) {
+    const snapshot = b.view(day);
+    return snapshot === void 0 ? { state: "unknown", level: 0, snapshot: void 0 } : { state: classify(snapshot, ceilings(env)), level: shedLevel(snapshot, ceilings(env)), snapshot };
+  }
+  const entries = send.map((e) => e.day === day ? { ...e, durable: e.durable + 1 } : e);
   try {
-    const snapshot = await env.USAGE.get(env.USAGE.idFromName("meter")).note(1 + routedCalls(request, new URL(request.url).pathname));
-    return { state: classify(snapshot, ceilings(env)), snapshot };
+    const snapshot = await env.USAGE.get(env.USAGE.idFromName("meter")).noteBatch(entries);
+    b.settle(snapshot);
+    return { state: classify(snapshot, ceilings(env)), level: shedLevel(snapshot, ceilings(env)), snapshot };
   } catch {
-    return { state: "unknown", snapshot: void 0 };
+    b.restore(send);
+    return { state: "unknown", level: 0, snapshot: void 0 };
   }
 }
 __name(count, "count");
@@ -4027,14 +4752,15 @@ async function route(request, env, counted) {
     if (env.OM_DISCOVERY === "0") return fail2("not_found");
     return m === "GET" ? json2({ om_discovery: 1, directory: url.origin }) : fail2("invalid_request");
   }
-  if (counted?.state === "hard" && addsWork(request, path)) return fail2("quota", { detail: quotaDetail(3, true) });
+  const from = heldFrom(request, path);
+  if (from > 0 && (counted?.level ?? 0) >= from) return held();
   if (SFU_PATHS.has(path)) return sfuRoute(request, env, path);
   if (path === MEDIA_TURN_PATH) {
     const backend = turnBackendOf(env);
     if (!backend || !mediaCapabilities(env)) return fail2("not_found");
     if (m !== "POST") return fail2("invalid_request");
     if (!await admitted(request, env)) return fail2("unauthorized");
-    const id = hex2(parse(decodeTurnRequest, await body(request, 128)));
+    const id = hex3(parse(decodeTurnRequest, await body(request, 128)));
     const meter = usageOn(env) && env.USAGE !== void 0 ? env.USAGE.get(env.USAGE.idFromName("meter")) : void 0;
     let made = 0;
     const record = /* @__PURE__ */ __name(async (outcome, expiresAt) => {
@@ -4112,26 +4838,36 @@ async function route(request, env, counted) {
   if (path === USAGE_PATH) {
     if (!usageOn(env)) return fail2("not_found");
     if (m !== "GET") return fail2("invalid_request");
+    if (admissionHashes(env).length > 0) return await admitted(request, env) ? privateJson(usageDocument(env, counted?.snapshot)) : fail2("unauthorized");
     const admin = bearer(request);
     if (!admin || !wellFormed(admin, 16)) return fail2("unauthorized");
     const r = await queueOf(env, admin).adminCheck(admin);
     return r.ok ? privateJson(usageDocument(env, counted?.snapshot)) : fromReply(r);
   }
+  if (path === RELEASE_PATH) {
+    if (admissionHashes(env).length === 0) return fail2("not_found");
+    if (m !== "GET") return fail2("invalid_request");
+    return await admitted(request, env) ? privateJson(releaseBody(version)) : fail2("unauthorized");
+  }
   if (path === "/" || path === "/healthz") return m === "GET" ? ok(new TextEncoder().encode("OM reference Home\n"), "text/plain; charset=utf-8") : fail2("invalid_request");
+  if (path.startsWith("/v1/sponsorship/")) return guests(request, env, path);
   if (path === "/v1/relay/queues") {
-    if (!await admitted(request, env)) return fail2("unauthorized");
+    if (m !== "POST") return fail2("invalid_request");
     const req = parse(decodeQueueCreate, await body(request, 1024));
+    const who = await admittedAs(request, env, `q:${hex3(req.receiveCap.slice(0, 16))}`);
+    if (who === false) return fail2("unauthorized");
+    if (who === "" && (counted?.level ?? 0) >= 2) return held();
     if (![req.receiveCap, req.depositCap, ...req.adminCap ? [req.adminCap] : []].every((c) => wellFormed(c, 16))) return fail2("invalid_request");
-    const prefix = hex2(req.receiveCap.slice(0, 16));
-    if (hex2(req.depositCap.slice(0, 16)) !== prefix || req.adminCap && hex2(req.adminCap.slice(0, 16)) !== prefix) return fail2("invalid_request");
-    return fromReply(await queueOf(env, req.receiveCap).create(req));
+    const prefix = hex3(req.receiveCap.slice(0, 16));
+    if (hex3(req.depositCap.slice(0, 16)) !== prefix || req.adminCap && hex3(req.adminCap.slice(0, 16)) !== prefix) return fail2("invalid_request");
+    return fromReply(await queueOf(env, req.receiveCap).create(req, who !== "", who));
   }
   if (path === "/v1/relay/wake") {
     if (!wakeOn(env)) return fail2("not_found");
     if (m !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail2("invalid_request");
     const label = parseWakeProtocols(request.headers.get("sec-websocket-protocol"));
     if (!label) return fail2("invalid_request");
-    return env.QUEUES.get(env.QUEUES.idFromName(`q:${hex2(label.queueId)}`)).fetch(request);
+    return env.QUEUES.get(env.QUEUES.idFromName(`q:${hex3(label.queueId)}`)).fetch(request);
   }
   if (path === "/v1/relay/deposit") {
     const req = parse(decodeDepositRequest, await body(request, BODY_MAX));
@@ -4159,7 +4895,7 @@ async function route(request, env, counted) {
     if (m !== "POST") return fail2("invalid_request");
     const admin = bearer(request);
     if (!admin || !wellFormed(admin, 16)) return fail2("unauthorized");
-    if (hex2(admin.slice(0, 16)) !== retireMatch[1]) return fail2("unauthorized");
+    if (hex3(admin.slice(0, 16)) !== retireMatch[1]) return fail2("unauthorized");
     return fromReply(await queueOf(env, admin).retire(admin, parse(decodeQueueRetireRequest, await body(request, 1024))));
   }
   const revokeMatch = /^\/v1\/relay\/deposit-capabilities\/([0-9a-f]{32})$/.exec(path);
@@ -4192,6 +4928,11 @@ async function route(request, env, counted) {
     if (m === "DELETE") return fromReply(await spool.remove(fromHex(locator), cap));
     return fail2("invalid_request");
   }
+  if (path.startsWith(`${PUBLICATIONS_PATH}/`)) {
+    const mirror = publicationsOn(env) ? mirrorOf(env) : void 0;
+    if (!mirror) return fail2("not_found");
+    return publication(request, path, mirror, env);
+  }
   if (path === PUSH_PATHS.key || path === PUSH_PATHS.subscription) {
     const hub = pushOn(env) ? env.PUSH?.get(env.PUSH.idFromName("hub")) : void 0;
     if (!hub) return fail2("not_found");
@@ -4205,7 +4946,7 @@ async function route(request, env, counted) {
     const armed = await queueOf(env, cap).pushArm(cap);
     if (!armed.ok) return fromReply(armed);
     if (endpoint === void 0) return fail2("invalid_request");
-    const label = hex2(cap.slice(0, 16));
+    const label = hex3(cap.slice(0, 16));
     if (m === "DELETE") {
       await hub.unregister(label, endpoint);
       return ok(new Uint8Array(0));
@@ -4224,18 +4965,20 @@ async function route(request, env, counted) {
     if (m === "GET") return fromReply(await stub.get());
     const cap = bearer(request);
     if (!cap) return fail2("unauthorized");
-    if ((m === "PUT" || m === "DELETE") && !await admitted(request, env)) return fail2("unauthorized");
-    if (m === "PUT") return fromReply(await stub.put(cap, parse(decodeDescriptorPut, await body(request, LIMITS.maxDescriptorBytes + 1024))));
-    if (m === "DELETE") return fromReply(await stub.revoke(cap));
-    return fail2("invalid_request");
+    if (m !== "PUT" && m !== "DELETE") return fail2("invalid_request");
+    const who = await admittedAs(request, env, `d:${desc[1] ?? ""}`);
+    if (who === false) return fail2("unauthorized");
+    if (m === "DELETE") return fromReply(await stub.revoke(cap, who));
+    return fromReply(await stub.put(cap, parse(decodeDescriptorPut, await body(request, LIMITS.maxDescriptorBytes + 1024)), who));
   }
   const bundle = /^\/v1\/keys\/bundles\/([0-9a-f]{32})$/.exec(path);
   if (bundle && m === "PUT") {
     const cap = bearer(request);
     if (!cap) return fail2("unauthorized");
-    if (!await admitted(request, env)) return fail2("unauthorized");
+    const who = await admittedAs(request, env, `k:${bundle[1] ?? ""}`);
+    if (who === false) return fail2("unauthorized");
     const device = fromHex(bundle[1] ?? "");
-    return fromReply(await env.KEYS.get(env.KEYS.idFromName(`k:${bundle[1] ?? ""}`)).publish(cap, device, parse(decodeKeyPublish, await body(request, 4 * LIMITS.maxBundleBytes))));
+    return fromReply(await env.KEYS.get(env.KEYS.idFromName(`k:${bundle[1] ?? ""}`)).publish(cap, device, parse(decodeKeyPublish, await body(request, 4 * LIMITS.maxBundleBytes)), who));
   }
   const grant = /^\/v1\/keys\/bundles\/([0-9a-f]{32})\/fetch-caps$/.exec(path);
   if (grant) {
@@ -4260,7 +5003,7 @@ async function route(request, env, counted) {
       for (const d of req.devices) {
         if (d.length !== 16) return fail2("invalid_request");
         made++;
-        const r = await env.KEYS.get(env.KEYS.idFromName(`k:${hex2(d)}`)).fetchItems(req.cap);
+        const r = await env.KEYS.get(env.KEYS.idFromName(`k:${hex3(d)}`)).fetchItems(req.cap);
         if (!r.ok) return fromReply(r);
         items.push(...decodeKeyFetchResponse(r.body).items);
       }
@@ -4271,20 +5014,22 @@ async function route(request, env, counted) {
   }
   if (path === "/v1/intro/tickets") {
     const cap = bearer(request);
-    if (!cap || !wellFormed(cap, 8) || !await admitted(request, env)) return fail2("unauthorized");
-    return fromReply(await introOf(env, cap).issueTickets(cap, parse(decodeIntroTicketRequest, await body(request, 1024))));
+    if (!cap || !wellFormed(cap, 8)) return fail2("unauthorized");
+    const who = await admittedAs(request, env, `i:${hex3(cap.slice(0, 8))}`);
+    if (who === false) return fail2("unauthorized");
+    return fromReply(await introOf(env, cap).issueTickets(cap, parse(decodeIntroTicketRequest, await body(request, 1024)), who));
   }
   const ticket = /^\/v1\/intro\/tickets\/([0-9a-f]{32})$/.exec(path);
   if (ticket && m === "DELETE") {
     const cap = bearer(request);
-    if (!cap || !wellFormed(cap, 8) || !await admitted(request, env)) return fail2("unauthorized");
+    if (!cap || !wellFormed(cap, 8) || await admittedAs(request, env, `i:${hex3(cap.slice(0, 8))}`) === false) return fail2("unauthorized");
     return fromReply(await introOf(env, cap).revokeTicket(cap, fromHex(ticket[1] ?? "")));
   }
   if (path === "/v1/intro/requests") {
     const b = await body(request, LIMITS.maxTicketPayload + 4096);
     const prefix = ticketPrefix(b);
     if (!prefix) return fail2("invalid_request");
-    return fromReply(await env.INTRO.get(env.INTRO.idFromName(`i:${hex2(prefix)}`)).submit(b));
+    return fromReply(await env.INTRO.get(env.INTRO.idFromName(`i:${hex3(prefix)}`)).submit(b));
   }
   if (path === "/v1/intro/drain") {
     const req = parse(decodeIntroDrainRequest, await body(request, 1024));
@@ -4411,6 +5156,27 @@ async function recovery(request, path, store, env) {
   return fail2("not_found");
 }
 __name(recovery, "recovery");
+async function publication(request, path, mirror, env) {
+  const m = request.method;
+  const at = parsePublicationPath(path);
+  if (!at) return fail2("not_found");
+  if (m === "GET") {
+    if (!("page" in at)) return fail2("invalid_request");
+    const r2 = await mirror.get(at.id, at.log, at.page);
+    if (!r2.ok) return fromReply(r2);
+    const etag = toBase64Url(await sha256(r2.body));
+    return request.headers.get("if-none-match")?.trim() === `"${etag}"` ? notModified(etag) : okEtag(r2.body, etag, PUBLICATION_PAGE_TYPE);
+  }
+  if (m !== ("page" in at ? "PUT" : "DELETE")) return fail2("invalid_request");
+  const cap = bearer(request);
+  if (!await admitted(request, env) || cap?.length !== PUBLICATION_CAP_BYTES) return fail2("unauthorized");
+  if (!("page" in at)) return fromReply(await mirror.remove(at.id, cap));
+  const page2 = await body(request, PUBLICATION_PAGE_MAX_BYTES);
+  if (page2.length === 0) return fail2("invalid_request");
+  const r = await mirror.put(at.id, at.log, at.page, cap, page2);
+  return r.ok ? okEtag(new Uint8Array(0), toBase64Url(r.body)) : fromReply(r);
+}
+__name(publication, "publication");
 function ticketPrefix(b) {
   try {
     const o = new Obj(decode(b));
@@ -4436,9 +5202,11 @@ var index_default = {
 export {
   BlobSpool,
   DescriptorStore,
+  GuestRegistry,
   IntroGate,
   KeyPool,
   MailboxQueue,
+  PublicationMirror,
   PushHub,
   RecoveryStore,
   SfuRoom,

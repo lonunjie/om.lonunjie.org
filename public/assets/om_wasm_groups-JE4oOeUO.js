@@ -1,1 +1,0 @@
-var e=`/assets/om_wasm_groups-BAGkY091.wasm`;export{e as default};
