@@ -1,6 +1,6 @@
 {
   "format": "om.relay-release/1",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "worker": "relay/worker.js",
   "files": [
     {
@@ -20,8 +20,8 @@
     },
     {
       "path": "relay/worker.js",
-      "sha256": "1cec3999455f6e8c4ff091fbf9d1518ae6f053fecbc40febe66858eb61a71b0a",
-      "bytes": 245183
+      "sha256": "0ca640a0bdd70521b5e9fb59784df6e1729e85f1bffc71c0f6f5f0010301d8d8",
+      "bytes": 256192
     },
     {
       "path": "verify-chain.mjs",
@@ -167,7 +167,7 @@
     }
   },
   "createdFrom": {
-    "gitCommit": "262619a0b27812ead9db3ccaa2daeb07ae15a6d7"
+    "gitCommit": "c4aa4728d320599268d21ce7bf509ea70f0d299b"
   },
   "delegation": {
     "format": "om.release-delegation/1",
@@ -212,6 +212,6 @@
   "signature": {
     "alg": "ed25519",
     "keyId": "om-release-2026-10-28",
-    "sig": "Y+PcEBkwYYAGzvexWx1ZqIjeYlNKw8vmfKJSj2LcG44xkAHmehIUXK+Hzgv6iO+RzaIvsJsm7jdDbulSY0gGAw=="
+    "sig": "hOLYM+4FAurnUWBD3ty5fQJPrXefn5iprjrLbACPcqqwck1txahfO1cjCKCqGerkuuKd0n3tlCzM+m1bBt75Dw=="
   }
 }

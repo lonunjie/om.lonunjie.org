@@ -505,9 +505,9 @@ function decodeKeyFetch(b) {
   const o = open(b);
   const requestId = o.bytes(1, ID, ID);
   const cap = o.bytes(2, CAP_MIN, CAP_MAX);
-  const devices = o.byteList(3, 1, 64, 16, 64);
+  const devices2 = o.byteList(3, 1, 64, 16, 64);
   o.done();
-  return { requestId, cap, devices };
+  return { requestId, cap, devices: devices2 };
 }
 __name(decodeKeyFetch, "decodeKeyFetch");
 var encodeKeyFetchResponse = /* @__PURE__ */ __name((r) => encode(map([[0, API_MAJOR], [1, [...r.items]]])), "encodeKeyFetchResponse");
@@ -586,10 +586,20 @@ __name(parseWakeProtocols, "parseWakeProtocols");
 function decodeWakeAuth(b) {
   const o = open(b);
   const cap = o.bytes(1, CAP_MIN, CAP_MAX);
+  const share = o.optUint(2);
+  if (share !== void 0 && share !== 1) throw new CborError("unknown wake share value");
+  o.done();
+  return { cap, ...share === void 0 ? {} : { share: true } };
+}
+__name(decodeWakeAuth, "decodeWakeAuth");
+function decodePresenceRequest(b) {
+  const o = open(b);
+  const cap = o.bytes(1, CAP_MIN, CAP_MAX);
   o.done();
   return { cap };
 }
-__name(decodeWakeAuth, "decodeWakeAuth");
+__name(decodePresenceRequest, "decodePresenceRequest");
+var encodePresenceResponse = /* @__PURE__ */ __name((p) => encode(map([[0, API_MAJOR], [1, p.state === "none" ? 0 : p.state === "online" ? 1 : 2], [2, p.state === "seen" ? p.at : void 0]])), "encodePresenceResponse");
 var encodeWakeEvent = /* @__PURE__ */ __name((e) => encode(map([[0, API_MAJOR], [1, e.kind === "ready" ? 1 : 2], [2, e.seq]])), "encodeWakeEvent");
 var ADMISSION_HEADER = "om-admission";
 async function admissionHash(secret) {
@@ -702,6 +712,13 @@ var USAGE_PATH = "/v1/relay/usage";
 var RELEASE_FEATURE = "om.relay.release.v1";
 var RELEASE_PATH = "/v1/relay/release";
 var releaseBody = /* @__PURE__ */ __name((version2) => ({ version: version2 }), "releaseBody");
+
+// ../../packages/om-home-wire/src/devices.ts
+var DEVICES_FEATURE = "om.devices.v1";
+var DEVICES_PATH = "/v1/devices";
+var MAX_DEVICE_ADMISSIONS = 16;
+var HASH = /^[0-9a-f]{64}$/;
+var isAdmissionHash = /* @__PURE__ */ __name((v) => typeof v === "string" && HASH.test(v), "isAdmissionHash");
 
 // ../../packages/om-home-wire/src/media-settings.ts
 var MEDIA_SETTINGS_PATH = "/v1/media/settings";
@@ -1219,6 +1236,10 @@ __name(parsePublicationPath, "parsePublicationPath");
 var FEATURES = {
   relayQueues: "om.relay.queues.v1",
   relayWake: "om.relay.wake.v1",
+  /** `POST /v1/relay/deposit-quiet`: stored like any deposit, never a push (ADR-0387). A sender need not read this: a Home without it answers `not_found`. */
+  relayQuiet: "om.relay.quiet.v1",
+  /** A queue's owner may let its depositors ask whether the owner's device is connected, or when it last was (ADR-0403); `POST /v1/relay/presence`. */
+  relayPresence: "om.relay.presence.v1",
   /** A dedicated queue can be retired by its admin capability and is released after a tombstone horizon (ADR-0229 section 3). */
   relayQueueRetire: "om.relay.queue-retire.v1",
   /** The Home lets only its owner create resources (queues, descriptors, key pools, intro services); see `admissionHash`. */
@@ -1245,12 +1266,14 @@ var FEATURES = {
   mediaSfu: MEDIA_SFU_FEATURE,
   /** Guest passes and hosted guests (ADR-0354, home-api.md section 3.4); offered only where the Home has owner admission and the guest registry. */
   sponsorship: "om.sponsorship.v1",
+  /** One person's linked devices share this Home, each with an admission of its own (ADR-0377, home-api.md section 3.7); offered only where the Home has owner admission and the registry. */
+  deviceAdmissions: DEVICES_FEATURE,
   /** The pages of a channel's append-only logs (ADR-0365, home-api.md section 9); offered only where the Home has owner admission. */
   publicationMirror: PUBLICATION_FEATURE
 };
 
 // package.json
-var version = "0.5.0";
+var version = "0.6.0";
 
 // src/media-owner.ts
 function mediaOwnerHash(named, admission) {
@@ -2390,6 +2413,7 @@ var UsageMeter = class extends DurableObject3 {
 
 // src/capabilities.ts
 var sponsorshipOn = /* @__PURE__ */ __name((env) => env.GUESTS !== void 0 && env.OM_SPONSORSHIP !== "0" && admissionHashes(env).length > 0, "sponsorshipOn");
+var devicesOn = /* @__PURE__ */ __name((env) => env.GUESTS !== void 0 && admissionHashes(env).length > 0, "devicesOn");
 var wakeOn = /* @__PURE__ */ __name((env) => env.OM_WAKE !== "0", "wakeOn");
 var blobsOn = /* @__PURE__ */ __name((env) => env.BLOBS !== void 0 && env.OM_BLOB_SPOOL !== "0" && admissionHashes(env).length > 0, "blobsOn");
 var recoveryOn = /* @__PURE__ */ __name((env) => env.RECOVERY !== void 0 && env.OM_RECOVERY_STORE !== "0" && admissionHashes(env).length > 0, "recoveryOn");
@@ -2412,7 +2436,7 @@ function capabilitiesDocument(env, recoveryScopeId) {
     provider_id: env.OM_PROVIDER_ID ?? "om-reference-home",
     provider_kinds: ["relay", "key_material", "discovery_relay", "intro_gate", ...blobsOn(env) ? ["blob"] : [], ...recoveryOn(env) ? ["recovery"] : [], ...media === void 0 ? [] : ["media"]],
     durability_class: "durable",
-    features: Object.values(FEATURES).filter((f) => (f !== FEATURES.relayWake || wakeOn(env)) && (f !== FEATURES.admission && f !== FEATURES.relayRelease || admissionHashes(env).length > 0) && (f !== FEATURES.blobSpool || blobsOn(env)) && (f !== FEATURES.relayPush || pushOn(env)) && (f !== FEATURES.relayUsage || usageOn(env)) && (f !== FEATURES.recoveryStore || recoveryOn(env)) && (f !== FEATURES.mediaTurn || media !== void 0) && (f !== FEATURES.mediaSfu || sfuOn(env)) && (f !== FEATURES.sponsorship || sponsorshipOn(env)) && (f !== FEATURES.publicationMirror || publicationsOn(env))).sort(),
+    features: Object.values(FEATURES).filter((f) => (f !== FEATURES.relayWake && f !== FEATURES.relayPresence || wakeOn(env)) && (f !== FEATURES.admission && f !== FEATURES.relayRelease || admissionHashes(env).length > 0) && (f !== FEATURES.blobSpool || blobsOn(env)) && (f !== FEATURES.relayPush || pushOn(env)) && (f !== FEATURES.relayUsage || usageOn(env)) && (f !== FEATURES.recoveryStore || recoveryOn(env)) && (f !== FEATURES.mediaTurn || media !== void 0) && (f !== FEATURES.mediaSfu || sfuOn(env)) && (f !== FEATURES.sponsorship || sponsorshipOn(env)) && (f !== FEATURES.deviceAdmissions || devicesOn(env)) && (f !== FEATURES.publicationMirror || publicationsOn(env))).sort(),
     ...media === void 0 ? {} : { media },
     api_versions: ["1"],
     health: "healthy",
@@ -2429,6 +2453,7 @@ function capabilitiesDocument(env, recoveryScopeId) {
       max_descriptor_bytes: LIMITS.maxDescriptorBytes,
       max_ticket_uses: LIMITS.maxTicketUses,
       ...sponsorshipOn(env) ? { max_guests: GUEST_LIMITS.maxGuests, max_passes_per_day: GUEST_LIMITS.passesPerDay, guest_grant_seconds: GUEST_LIMITS.grantSeconds, guest_max_queue_items: GUEST_LIMITS.maxQueueItems, guest_max_queue_bytes: GUEST_LIMITS.maxQueueBytes, guest_max_deposit_bytes: GUEST_LIMITS.maxDepositBytes, guest_resources: GUEST_LIMITS.resources } : {},
+      ...devicesOn(env) ? { max_device_admissions: MAX_DEVICE_ADMISSIONS } : {},
       ...blobsOn(env) ? { max_blob_spool_bytes: L.maxBlobSpoolBytes, max_blob_bytes: LIMITS.maxBlobBytes, max_blobs: L.maxBlobs, blob_default_retention_seconds: LIMITS.defaultRetentionSeconds } : {},
       ...recoveryOn(env) ? {
         max_recovery_record_bytes: L.maxRecoveryRecordBytes,
@@ -2780,6 +2805,8 @@ var attempt = /* @__PURE__ */ __name((f) => {
     throw e;
   }
 }, "attempt");
+var TELL_BATCH = 200;
+var ENDED_DEVICE_SECONDS = 2 * GUEST_LIMITS.closureFloorSeconds;
 var hex2 = /* @__PURE__ */ __name((n) => {
   const b = new Uint8Array(n);
   crypto.getRandomValues(b);
@@ -2800,17 +2827,21 @@ var GuestRegistry = class extends DurableObject5 {
     this.sql.exec("CREATE TABLE IF NOT EXISTS resources (guest_id TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (guest_id, key))");
     this.sql.exec("CREATE TABLE IF NOT EXISTS days (day INTEGER PRIMARY KEY, redeemed INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS endings (guest_id TEXT PRIMARY KEY, ended_at INTEGER NOT NULL, moved INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS devices (adm TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, admitted_at INTEGER NOT NULL, removed_at INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS pass_makers (hash TEXT PRIMARY KEY, device_id TEXT NOT NULL)");
     if (one(this.sql, "SELECT 1 AS x FROM endings WHERE told = 1") !== void 0) void this.store.setAlarm(Date.now() + 1e3);
   }
-  /** Owner: one new single-use pass. Only its hash is kept. */
-  mint(passHash, expiresAt, now) {
+  /** Owner, or one of the owner's devices (`maker`): one new single-use pass. Only its hash is kept. */
+  mint(passHash, expiresAt, now, maker = "") {
     return attempt(() => {
       this.mintNow(passHash, expiresAt, now);
+      if (maker !== "") run(this.sql, "INSERT OR IGNORE INTO pass_makers (hash, device_id) VALUES (?, ?)", passHash, maker);
       return null;
     });
   }
   mintNow(passHash, expiresAt, now) {
     this.sql.exec("DELETE FROM passes WHERE expires_at + ? < ? AND adm IS NULL", DAY2, now);
+    run(this.sql, "DELETE FROM pass_makers WHERE hash NOT IN (SELECT hash FROM passes WHERE adm IS NULL)");
     const open4 = one(this.sql, "SELECT COUNT(*) AS n FROM passes WHERE adm IS NULL AND expires_at >= ?", now)?.n ?? 0;
     if (open4 >= GUEST_LIMITS.maxOpenPasses) throw new HomeError("quota");
     if (expiresAt <= now) throw new HomeError("expired");
@@ -2880,7 +2911,16 @@ var GuestRegistry = class extends DurableObject5 {
     let failed = false;
     for (const e of all(this.sql, "SELECT guest_id, ended_at, moved FROM endings WHERE told < 2 LIMIT 16")) {
       try {
-        for (const r of all(this.sql, "SELECT key FROM resources WHERE guest_id = ?", e.guest_id)) await this.tellOne(r.key, e);
+        if (one(this.sql, "SELECT 1 AS x FROM devices WHERE id = ?", e.guest_id) !== void 0) {
+          for (const r of all(this.sql, "SELECT key FROM resources WHERE guest_id = ? LIMIT ?", e.guest_id, TELL_BATCH)) {
+            await this.tellOne(r.key, e);
+            run(this.sql, "DELETE FROM resources WHERE guest_id = ? AND key = ?", e.guest_id, r.key);
+          }
+          if (one(this.sql, "SELECT 1 AS x FROM resources WHERE guest_id = ?", e.guest_id) !== void 0) {
+            failed = true;
+            continue;
+          }
+        } else for (const r of all(this.sql, "SELECT key FROM resources WHERE guest_id = ?", e.guest_id)) await this.tellOne(r.key, e);
         run(this.sql, "UPDATE endings SET told = 2 WHERE guest_id = ? AND ended_at = ? AND moved = ?", e.guest_id, e.ended_at, e.moved);
       } catch {
         failed = true;
@@ -2910,8 +2950,54 @@ var GuestRegistry = class extends DurableObject5 {
   async alarm() {
     await this.tell(Math.floor(Date.now() / 1e3));
   }
-  /** May this admission secret create this resource? Answers the guest's id if so. A new resource counts against the guest's budget; the same one again is free. */
-  admit(admHash, key, now) {
+  // ------------------------------------------------------------------------------------------------ the owner's devices (ADR-0377)
+  /** The holder of the main secret admits one linked device by the hash of a secret that device made. A repeat is answered alike; an ended one stays ended. */
+  admitDevice(admHash, now) {
+    return attempt(() => {
+      run(this.sql, "DELETE FROM endings WHERE told = 2 AND guest_id IN (SELECT id FROM devices WHERE removed_at < ?)", now - ENDED_DEVICE_SECONDS);
+      run(this.sql, "DELETE FROM devices WHERE removed_at < ? AND id NOT IN (SELECT guest_id FROM endings)", now - ENDED_DEVICE_SECONDS);
+      const known = one(this.sql, "SELECT removed_at FROM devices WHERE adm = ?", admHash);
+      if (known !== void 0) {
+        if (known.removed_at !== null) throw new HomeError("revoked");
+        return null;
+      }
+      const live = one(this.sql, "SELECT COUNT(*) AS n FROM devices WHERE removed_at IS NULL")?.n ?? 0;
+      if (live >= MAX_DEVICE_ADMISSIONS) throw new HomeError("quota");
+      run(this.sql, "INSERT INTO devices (adm, id, admitted_at) VALUES (?, ?, ?)", admHash, hex2(16), now);
+      return null;
+    });
+  }
+  devices() {
+    return all(this.sql, "SELECT adm, admitted_at, removed_at FROM devices ORDER BY admitted_at DESC LIMIT 64").map((d) => ({ admission_hash: d.adm, admitted_at: d.admitted_at, state: d.removed_at === null ? "live" : "removed" }));
+  }
+  /** Ends a device's admission: nothing new from now on, its unused passes are void, its queues take no more deposits and close after the 30-day floor. Unknown or already ended: nothing to do. */
+  async removeDevice(admHash, now) {
+    const d = one(this.sql, "SELECT id, removed_at FROM devices WHERE adm = ?", admHash);
+    if (d === void 0) return;
+    if (d.removed_at === null) {
+      run(this.sql, "UPDATE devices SET removed_at = ? WHERE adm = ?", now, admHash);
+      run(this.sql, "DELETE FROM passes WHERE adm IS NULL AND hash IN (SELECT hash FROM pass_makers WHERE device_id = ?)", d.id);
+      run(this.sql, "DELETE FROM pass_makers WHERE device_id = ?", d.id);
+      this.ended(d.id, now, true);
+    }
+    await this.tell(now);
+  }
+  /** The id of the live device this secret's hash belongs to. */
+  deviceOf(admHash) {
+    return one(this.sql, "SELECT id FROM devices WHERE adm = ? AND removed_at IS NULL", admHash)?.id ?? false;
+  }
+  /** May this admission secret create this resource, as one of the owner's devices (the owner's ordinary limits) or, where `guests`, as a guest? */
+  admit(admHash, key, now, guests2 = true) {
+    const device = this.deviceOf(admHash);
+    if (device !== false) {
+      run(this.sql, "INSERT OR IGNORE INTO resources (guest_id, key) VALUES (?, ?)", device, key);
+      return { id: device, guest: false };
+    }
+    const id = guests2 ? this.admitGuest(admHash, key, now) : false;
+    return id === false ? false : { id, guest: true };
+  }
+  /** Answers the guest's id if it may. A new resource counts against the guest's budget; the same one again is free. */
+  admitGuest(admHash, key, now) {
     const g = one(this.sql, "SELECT id, expires_at, removed_at FROM guests WHERE adm = ?", admHash);
     if (g === void 0 || g.removed_at !== null || g.expires_at < now) return false;
     if (one(this.sql, "SELECT 1 AS x FROM resources WHERE guest_id = ? AND key = ?", g.id, key) !== void 0) return g.id;
@@ -3501,9 +3587,9 @@ function depositCapStatus(cap, queue, now) {
   return "ok";
 }
 __name(depositCapStatus, "depositCapStatus");
-function receiveStatus(presented, current, previous, overlapUntil, now) {
-  if (current !== void 0 && presented === current) return "current";
-  if (previous !== void 0 && presented === previous) return overlapUntil + LIMITS.skewSeconds >= now ? "previous_in_overlap" : "previous_expired";
+function receiveStatus(presented2, current, previous, overlapUntil, now) {
+  if (current !== void 0 && presented2 === current) return "current";
+  if (previous !== void 0 && presented2 === previous) return overlapUntil + LIMITS.skewSeconds >= now ? "previous_in_overlap" : "previous_expired";
   return "unknown";
 }
 __name(receiveStatus, "receiveStatus");
@@ -3521,6 +3607,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS dcaps_id ON dcaps (id);
 `;
 var MAX_GRANT_SECONDS = LIMITS.maxRetentionSeconds * 4;
 var IDLE_SECONDS = Math.max(400 * DAY, MAX_GRANT_SECONDS + 14 * DAY);
+var PRESENCE_LIVE_MS = 1e5;
+var PRESENCE_STEP = 300;
+var PRESENCE_KEEP = 30 * DAY;
 var MailboxQueue = class extends DurableObject9 {
   static {
     __name(this, "MailboxQueue");
@@ -3562,7 +3651,7 @@ var MailboxQueue = class extends DurableObject9 {
     if (day < 0 || !this.exists()) return void 0;
     return (day + 1) * DAY + Math.max(IDLE_SECONDS, metaNumber(this.sql, "grant_horizon", 0) + 14 * DAY);
   }
-  /** A guest's queue whose place ended closes at the end of the 30-day floor (R-266); any other queue never closes this way. */
+  /** A queue whose maker's place ended (a guest, or a removed device: ADR-0377) closes at the end of the 30-day floor (R-266); any other queue never closes this way. */
   closesAt() {
     const at = metaNumber(this.sql, "closes_at", -1);
     return at < 0 || !this.exists() ? void 0 : at;
@@ -3571,12 +3660,13 @@ var MailboxQueue = class extends DurableObject9 {
    * The guest registry says this guest's place ended at `endedAt` (removed, left, or the grant ran out). The queue keeps taking deposits and
    * serving drains until the 30-day floor is over, says so on every drain, and then retires (the typed closed answer, `revoked`). `moved`:
    * the guest finished setting up elsewhere, so deposits are answered `moved` and the sender uses the newer route the contact already sent it
-   * (never a pointer from here: a Home's word is not a route). Only a queue a guest made listens: an owner's queue is never closed this way.
+   * (never a pointer from here: a Home's word is not a route). A queue made under a device admission (ADR-0377) ends the same way when the
+   * device is removed, always as `moved`: it takes nothing more, at once. A queue made with the main secret is never closed this way.
    */
   async guestEnded(endedAt, moved, guestId) {
-    if (!this.guest || this.retired() || !this.exists()) return;
+    if (this.retired() || !this.exists()) return;
     const maker = metaString(this.sql, "maker");
-    if (maker !== void 0 && maker !== guestId) return;
+    if (maker === void 0 ? !this.guest : maker !== guestId) return;
     const known = metaNumber(this.sql, "ended_at", -1);
     const at = known < 0 ? endedAt : Math.min(known, endedAt);
     setMeta(this.sql, "ended_at", at);
@@ -3681,7 +3771,8 @@ var MailboxQueue = class extends DurableObject9 {
     });
   }
   // ---------------------------------------------------------------------------------------------------- deposit
-  deposit(req) {
+  /** `quiet`: an open app still hears of it, but nobody is woken for it (ADR-0387). */
+  deposit(req, quiet = false) {
     return reply(async () => {
       const bytes = req.envelope;
       const [rid, fp, hash, wrapperFp] = await Promise.all([
@@ -3737,7 +3828,7 @@ var MailboxQueue = class extends DurableObject9 {
       });
       if ("seq" in result) {
         await this.schedule();
-        if (result.seq !== void 0 && this.wake(result.seq) === 0) this.pushWake();
+        if (result.seq !== void 0 && this.wake(result.seq) === 0 && !quiet) this.pushWake();
       }
       return result.out;
     });
@@ -3834,7 +3925,7 @@ var MailboxQueue = class extends DurableObject9 {
   }
   wakeState(ws) {
     const a = ws.deserializeAttachment();
-    return { authed: a?.authed === true, at: typeof a?.at === "number" ? a.at : 0 };
+    return { authed: a?.authed === true, at: typeof a?.at === "number" ? a.at : 0, share: a?.share === true };
   }
   async webSocketMessage(ws, message) {
     const st = this.wakeState(ws);
@@ -3846,9 +3937,9 @@ var MailboxQueue = class extends DurableObject9 {
       ws.close(WAKE_CLOSE.authTimeout, "too late");
       return;
     }
-    let cap;
+    let auth;
     try {
-      cap = decodeWakeAuth(new Uint8Array(message)).cap;
+      auth = decodeWakeAuth(new Uint8Array(message));
     } catch (e) {
       if (e instanceof CborError) {
         ws.close(WAKE_CLOSE.badFrame, "bad frame");
@@ -3857,7 +3948,7 @@ var MailboxQueue = class extends DurableObject9 {
       throw e;
     }
     try {
-      await this.receiveAuth(cap, false);
+      await this.receiveAuth(auth.cap, false);
     } catch (e) {
       if (e instanceof HomeError) {
         ws.close(WAKE_CLOSE.unauthorized, "unauthorized");
@@ -3865,20 +3956,63 @@ var MailboxQueue = class extends DurableObject9 {
       }
       throw e;
     }
-    ws.serializeAttachment({ authed: true, at: st.at });
+    this.sharePresence(auth.share === true);
+    ws.serializeAttachment({ authed: true, at: st.at, share: auth.share === true });
     ws.send(encodeWakeEvent({ kind: "ready", seq: metaNumber(this.sql, "next_seq", 1) - 1 }));
   }
   webSocketClose(ws, code) {
+    this.leftAt(ws);
     try {
       ws.close(code >= 1e3 && code < 5e3 && code !== 1005 && code !== 1006 ? code : 1e3, "bye");
     } catch {
     }
   }
   webSocketError(ws) {
+    this.leftAt(ws);
     try {
       ws.close(1011, "error");
     } catch {
     }
+  }
+  // ---------------------------------------------------------------------------------------------------- presence (om.relay.presence.v1)
+  /** The owner's latest word wins: a connection that does not share removes the mark and the stored time. */
+  sharePresence(share) {
+    if (share === (metaNumber(this.sql, "presence", 0) === 1)) return;
+    if (share) setMeta(this.sql, "presence", 1);
+    else run(this.sql, "DELETE FROM meta WHERE k IN ('presence', 'seen_at')");
+  }
+  /** When this socket was last heard from: its last ping, or its connect time. */
+  heardAt(ws) {
+    return this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? this.wakeState(ws).at;
+  }
+  noteSeen(ms) {
+    const at = Math.floor(ms / 1e3 / PRESENCE_STEP) * PRESENCE_STEP;
+    if (at > metaNumber(this.sql, "seen_at", 0)) setMeta(this.sql, "seen_at", at);
+  }
+  leftAt(ws) {
+    if (this.wakeState(ws).share === true && metaNumber(this.sql, "presence", 0) === 1) this.noteSeen(this.heardAt(ws));
+  }
+  /**
+   * What a holder of a deposit capability may learn, only while the owner shares. A capability that is not good, a queue that
+   * does not exist and an owner who does not share all answer `none` (no oracle, PC-A02).
+   */
+  presence(req) {
+    return reply(async () => {
+      const hash = await capHash(req.cap);
+      return encodePresenceResponse(this.presenceFor(hash));
+    });
+  }
+  presenceFor(hash) {
+    const none = { state: "none" };
+    if (this.retired() || !this.exists() || metaNumber(this.sql, "presence", 0) !== 1 || metaNumber(this.sql, "moved", 0) === 1) return none;
+    const now = nowSeconds();
+    const cap = one(this.sql, "SELECT * FROM dcaps WHERE hash = ?", hash);
+    if (!cap || depositCapStatus({ revoked: cap.revoked === 1, expiresAt: cap.expires_at, generation: cap.generation }, { current: metaNumber(this.sql, "generation"), overlapUntil: metaNumber(this.sql, "overlap_until") }, now) !== "ok") return none;
+    const online = this.ctx.getWebSockets().some((ws) => this.wakeState(ws).share === true && Date.now() - this.heardAt(ws) < PRESENCE_LIVE_MS);
+    if (online) return { state: "online" };
+    const quiet = this.ctx.getWebSockets().filter((ws) => this.wakeState(ws).share === true).map((ws) => Math.floor(this.heardAt(ws) / 1e3 / PRESENCE_STEP) * PRESENCE_STEP);
+    const at = Math.max(metaNumber(this.sql, "seen_at", 0), ...quiet);
+    return at > 0 && now - at < PRESENCE_KEEP ? { state: "seen", at } : none;
   }
   /** Tells every authenticated socket that item `seq` arrived. A socket that cannot be written to is dropped; the client falls back to its slow poll. */
   wake(seq) {
@@ -4528,37 +4662,42 @@ function sameHex(a, b) {
   return d === 0;
 }
 __name(sameHex, "sameHex");
-async function admitted(request, env, only) {
-  const hashes = only ?? admissionHashes(env);
-  if (hashes.length === 0) return !admissionConfigured(env);
+async function presented(request) {
   const h = request.headers.get(ADMISSION_HEADER);
-  if (h === null) return false;
+  if (h === null) return void 0;
   let secret;
   try {
     secret = fromBase64Url(h.trim());
   } catch {
-    return false;
+    return void 0;
   }
-  if (secret.length !== 32) return false;
-  const got = await admissionHash(secret);
+  return secret.length === 32 ? admissionHash(secret) : void 0;
+}
+__name(presented, "presented");
+async function admitted(request, env, only) {
+  const hashes = only ?? admissionHashes(env);
+  if (hashes.length === 0) return !admissionConfigured(env);
+  const got = await presented(request);
+  if (got === void 0) return false;
   let ok2 = false;
   for (const want of hashes) ok2 = sameHex(got, want) || ok2;
   return ok2;
 }
 __name(admitted, "admitted");
-async function admittedAs(request, env, key) {
+var OWNER = { id: "", guest: false };
+var registryOf = /* @__PURE__ */ __name((env) => env.GUESTS?.get(env.GUESTS.idFromName("guests")), "registryOf");
+async function admittedOwn(request, env) {
   if (await admitted(request, env)) return "";
-  if (!sponsorshipOn(env) || env.GUESTS === void 0) return false;
-  const h = request.headers.get(ADMISSION_HEADER);
-  if (h === null) return false;
-  let secret;
-  try {
-    secret = fromBase64Url(h.trim());
-  } catch {
-    return false;
-  }
-  if (secret.length !== 32) return false;
-  return env.GUESTS.get(env.GUESTS.idFromName("guests")).admit(await admissionHash(secret), key, nowS());
+  const reg = devicesOn(env) ? registryOf(env) : void 0;
+  const got = reg === void 0 ? void 0 : await presented(request);
+  return reg === void 0 || got === void 0 ? false : reg.deviceOf(got);
+}
+__name(admittedOwn, "admittedOwn");
+async function admittedAs(request, env, key) {
+  if (await admitted(request, env)) return OWNER;
+  const reg = devicesOn(env) ? registryOf(env) : void 0;
+  const got = reg === void 0 ? void 0 : await presented(request);
+  return reg === void 0 || got === void 0 ? false : reg.admit(got, key, nowS(), sponsorshipOn(env));
 }
 __name(admittedAs, "admittedAs");
 var nowS = /* @__PURE__ */ __name(() => Math.floor(Date.now() / 1e3), "nowS");
@@ -4619,18 +4758,20 @@ async function guests(request, env, path) {
     await reg.release(await admissionHash(secret), nowS(), moved);
     return ok(new Uint8Array(0));
   }
-  if (!await admitted(request, env)) return fail2("unauthorized");
   if (path === "/v1/sponsorship/passes") {
+    const maker = await admittedOwn(request, env);
+    if (maker === false) return fail2("unauthorized");
     if (m !== "POST") return fail2("invalid_request");
     const b = await jsonBody(request, 512);
     const expires = b["expires_at"];
     if (typeof expires !== "number" || !Number.isSafeInteger(expires)) return fail2("invalid_request");
     const pass = new Uint8Array(24);
     crypto.getRandomValues(pass);
-    const minted = await reg.mint(hex3(await sha256(pass)), expires, nowS());
+    const minted = await reg.mint(hex3(await sha256(pass)), expires, nowS(), maker);
     if (!minted.ok) return fail2(minted.error);
     return privateJson({ pass: toBase64Url(pass) });
   }
+  if (!await admitted(request, env)) return fail2("unauthorized");
   if (path === "/v1/sponsorship/guests") return m === "GET" ? privateJson(await reg.list(nowS())) : fail2("invalid_request");
   const one2 = /^\/v1\/sponsorship\/guests\/([0-9a-f]{32})$/.exec(path);
   if (one2 !== null && GUEST_ID.test(one2[1] ?? "")) {
@@ -4641,6 +4782,25 @@ async function guests(request, env, path) {
   return fail2("not_found");
 }
 __name(guests, "guests");
+async function devices(request, env, path) {
+  const reg = devicesOn(env) ? registryOf(env) : void 0;
+  if (reg === void 0) return fail2("not_found");
+  if (!await admitted(request, env)) return fail2("unauthorized");
+  if (path === DEVICES_PATH) {
+    if (request.method === "GET") return privateJson({ devices: await reg.devices() });
+    if (request.method !== "POST") return fail2("invalid_request");
+    const hash2 = (await jsonBody(request, 256))["admission_hash"];
+    if (!isAdmissionHash(hash2)) return fail2("invalid_request");
+    const o = await reg.admitDevice(hash2, nowS());
+    return o.ok ? ok(new Uint8Array(0)) : fail2(o.error);
+  }
+  const hash = path.slice(DEVICES_PATH.length + 1);
+  if (!isAdmissionHash(hash)) return fail2("not_found");
+  if (request.method !== "DELETE") return fail2("invalid_request");
+  await reg.removeDevice(hash, nowS());
+  return ok(new Uint8Array(0));
+}
+__name(devices, "devices");
 var SFU_BODY_MAX = 2e4;
 var SFU_OWNER_PATHS = /* @__PURE__ */ new Set([MEDIA_SFU_PATHS.rooms, MEDIA_SFU_PATHS.revoke, MEDIA_SFU_PATHS.add, MEDIA_SFU_PATHS.renew, MEDIA_SFU_PATHS.delete]);
 var SFU_PATHS = new Set(Object.values(MEDIA_SFU_PATHS));
@@ -4650,7 +4810,7 @@ async function sfuRoute(request, env, path) {
   const m = request.method;
   if (SFU_OWNER_PATHS.has(path)) {
     if (m !== "POST") return fail2("invalid_request");
-    if (!await admitted(request, env)) return fail2("unauthorized");
+    if (await admittedOwn(request, env) === false) return fail2("unauthorized");
     const b = await body(request, 256);
     if (path === MEDIA_SFU_PATHS.rooms) {
       const r = parse(decodeSfuRoomRequest, b);
@@ -4709,9 +4869,12 @@ async function chargeCalls(env, made) {
   }
 }
 __name(chargeCalls, "chargeCalls");
+var QUIET_DEPOSIT_PATH = "/v1/relay/deposit-quiet";
+var PRESENCE_PATH = "/v1/relay/presence";
 function heldFrom(request, path) {
   if (path.startsWith(`${PUBLICATIONS_PATH}/`)) return request.method === "GET" ? 1 : request.method === "PUT" ? 2 : 0;
   if (request.method !== "POST") return 0;
+  if (path === QUIET_DEPOSIT_PATH || path === PRESENCE_PATH) return 1;
   if (path === "/v1/blobs") return 2;
   return path === "/v1/relay/queues" || path === "/v1/relay/deposit" || path === "/v1/intro/requests" ? 3 : 0;
 }
@@ -4759,7 +4922,7 @@ async function route(request, env, counted) {
     const backend = turnBackendOf(env);
     if (!backend || !mediaCapabilities(env)) return fail2("not_found");
     if (m !== "POST") return fail2("invalid_request");
-    if (!await admitted(request, env)) return fail2("unauthorized");
+    if (await admittedOwn(request, env) === false) return fail2("unauthorized");
     const id = hex3(parse(decodeTurnRequest, await body(request, 128)));
     const meter = usageOn(env) && env.USAGE !== void 0 ? env.USAGE.get(env.USAGE.idFromName("meter")) : void 0;
     let made = 0;
@@ -4838,7 +5001,7 @@ async function route(request, env, counted) {
   if (path === USAGE_PATH) {
     if (!usageOn(env)) return fail2("not_found");
     if (m !== "GET") return fail2("invalid_request");
-    if (admissionHashes(env).length > 0) return await admitted(request, env) ? privateJson(usageDocument(env, counted?.snapshot)) : fail2("unauthorized");
+    if (admissionHashes(env).length > 0) return await admittedOwn(request, env) !== false ? privateJson(usageDocument(env, counted?.snapshot)) : fail2("unauthorized");
     const admin = bearer(request);
     if (!admin || !wellFormed(admin, 16)) return fail2("unauthorized");
     const r = await queueOf(env, admin).adminCheck(admin);
@@ -4847,20 +5010,21 @@ async function route(request, env, counted) {
   if (path === RELEASE_PATH) {
     if (admissionHashes(env).length === 0) return fail2("not_found");
     if (m !== "GET") return fail2("invalid_request");
-    return await admitted(request, env) ? privateJson(releaseBody(version)) : fail2("unauthorized");
+    return await admittedOwn(request, env) !== false ? privateJson(releaseBody(version)) : fail2("unauthorized");
   }
   if (path === "/" || path === "/healthz") return m === "GET" ? ok(new TextEncoder().encode("OM reference Home\n"), "text/plain; charset=utf-8") : fail2("invalid_request");
   if (path.startsWith("/v1/sponsorship/")) return guests(request, env, path);
+  if (path === DEVICES_PATH || path.startsWith(`${DEVICES_PATH}/`)) return devices(request, env, path);
   if (path === "/v1/relay/queues") {
     if (m !== "POST") return fail2("invalid_request");
     const req = parse(decodeQueueCreate, await body(request, 1024));
     const who = await admittedAs(request, env, `q:${hex3(req.receiveCap.slice(0, 16))}`);
     if (who === false) return fail2("unauthorized");
-    if (who === "" && (counted?.level ?? 0) >= 2) return held();
+    if (!who.guest && (counted?.level ?? 0) >= 2) return held();
     if (![req.receiveCap, req.depositCap, ...req.adminCap ? [req.adminCap] : []].every((c) => wellFormed(c, 16))) return fail2("invalid_request");
     const prefix = hex3(req.receiveCap.slice(0, 16));
     if (hex3(req.depositCap.slice(0, 16)) !== prefix || req.adminCap && hex3(req.adminCap.slice(0, 16)) !== prefix) return fail2("invalid_request");
-    return fromReply(await queueOf(env, req.receiveCap).create(req, who !== "", who));
+    return fromReply(await queueOf(env, req.receiveCap).create(req, who.guest, who.id));
   }
   if (path === "/v1/relay/wake") {
     if (!wakeOn(env)) return fail2("not_found");
@@ -4869,9 +5033,14 @@ async function route(request, env, counted) {
     if (!label) return fail2("invalid_request");
     return env.QUEUES.get(env.QUEUES.idFromName(`q:${hex3(label.queueId)}`)).fetch(request);
   }
-  if (path === "/v1/relay/deposit") {
+  if (path === "/v1/relay/deposit" || path === QUIET_DEPOSIT_PATH) {
     const req = parse(decodeDepositRequest, await body(request, BODY_MAX));
-    return fromReply(await queueOf(env, wellFormed(req.cap, 16) ? req.cap : new Uint8Array(16)).deposit(req));
+    return fromReply(await queueOf(env, wellFormed(req.cap, 16) ? req.cap : new Uint8Array(16)).deposit(req, path === QUIET_DEPOSIT_PATH));
+  }
+  if (path === PRESENCE_PATH) {
+    if (!wakeOn(env)) return fail2("not_found");
+    const req = parse(decodePresenceRequest, await body(request, 1024));
+    return fromReply(await queueOf(env, wellFormed(req.cap, 16) ? req.cap : new Uint8Array(16)).presence(req));
   }
   if (path === "/v1/relay/drain") {
     const req = parse(decodeDrainRequest, await body(request, 1024));
@@ -4910,7 +5079,7 @@ async function route(request, env, counted) {
     if (!spool) return fail2("not_found");
     if (path === "/v1/blobs") {
       if (m !== "POST") return fail2("invalid_request");
-      if (!await admitted(request, env)) return fail2("unauthorized");
+      if (await admittedOwn(request, env) === false) return fail2("unauthorized");
       const expected = parseBlobDigestHeader(request.headers.get(BLOB_DIGEST_HEADER));
       if (!expected) return fail2("invalid_request");
       const req = parse(decodeBlobPutRequest, await body(request, BLOB_BODY_MAX));
@@ -4939,7 +5108,7 @@ async function route(request, env, counted) {
     if (path === PUSH_PATHS.key) return m === "GET" ? privateJson({ key: await hub.publicKey() }) : fail2("invalid_request");
     if (m !== "PUT" && m !== "DELETE") return fail2("invalid_request");
     const cap = bearer(request);
-    if (!cap || !wellFormed(cap, 16) || m === "PUT" && !await admitted(request, env)) return fail2("unauthorized");
+    if (!cap || !wellFormed(cap, 16) || m === "PUT" && await admittedOwn(request, env) === false) return fail2("unauthorized");
     const raw = await readBody(request, 1024);
     if (raw === void 0) return fail2("payload_too_large");
     const endpoint = parsePushRequest(new TextDecoder().decode(raw));
@@ -4968,8 +5137,8 @@ async function route(request, env, counted) {
     if (m !== "PUT" && m !== "DELETE") return fail2("invalid_request");
     const who = await admittedAs(request, env, `d:${desc[1] ?? ""}`);
     if (who === false) return fail2("unauthorized");
-    if (m === "DELETE") return fromReply(await stub.revoke(cap, who));
-    return fromReply(await stub.put(cap, parse(decodeDescriptorPut, await body(request, LIMITS.maxDescriptorBytes + 1024)), who));
+    if (m === "DELETE") return fromReply(await stub.revoke(cap, who.id));
+    return fromReply(await stub.put(cap, parse(decodeDescriptorPut, await body(request, LIMITS.maxDescriptorBytes + 1024)), who.id));
   }
   const bundle = /^\/v1\/keys\/bundles\/([0-9a-f]{32})$/.exec(path);
   if (bundle && m === "PUT") {
@@ -4978,7 +5147,7 @@ async function route(request, env, counted) {
     const who = await admittedAs(request, env, `k:${bundle[1] ?? ""}`);
     if (who === false) return fail2("unauthorized");
     const device = fromHex(bundle[1] ?? "");
-    return fromReply(await env.KEYS.get(env.KEYS.idFromName(`k:${bundle[1] ?? ""}`)).publish(cap, device, parse(decodeKeyPublish, await body(request, 4 * LIMITS.maxBundleBytes)), who));
+    return fromReply(await env.KEYS.get(env.KEYS.idFromName(`k:${bundle[1] ?? ""}`)).publish(cap, device, parse(decodeKeyPublish, await body(request, 4 * LIMITS.maxBundleBytes)), who.id));
   }
   const grant = /^\/v1\/keys\/bundles\/([0-9a-f]{32})\/fetch-caps$/.exec(path);
   if (grant) {
@@ -5017,7 +5186,7 @@ async function route(request, env, counted) {
     if (!cap || !wellFormed(cap, 8)) return fail2("unauthorized");
     const who = await admittedAs(request, env, `i:${hex3(cap.slice(0, 8))}`);
     if (who === false) return fail2("unauthorized");
-    return fromReply(await introOf(env, cap).issueTickets(cap, parse(decodeIntroTicketRequest, await body(request, 1024)), who));
+    return fromReply(await introOf(env, cap).issueTickets(cap, parse(decodeIntroTicketRequest, await body(request, 1024)), who.id));
   }
   const ticket = /^\/v1\/intro\/tickets\/([0-9a-f]{32})$/.exec(path);
   if (ticket && m === "DELETE") {
@@ -5096,7 +5265,7 @@ async function recovery(request, path, store, env) {
       let ifMatch;
       if (inm !== null) {
         if (inm.trim() !== "*") return fail2("invalid_request");
-        if (!await admitted(request, env)) return fail2("admission_denied");
+        if (await admittedOwn(request, env) === false) return fail2("admission_denied");
       } else {
         ifMatch = parseEtag(im ?? "");
         if (!ifMatch) return fail2("invalid_request");
@@ -5140,7 +5309,7 @@ async function recovery(request, path, store, env) {
     const sub = inbox[2];
     if (sub === void 0) {
       if (m !== "PUT") return fail2("invalid_request");
-      if (!await admitted(request, env)) return fail2("admission_denied");
+      if (await admittedOwn(request, env) === false) return fail2("admission_denied");
       const req2 = parse(decodeInboxRegister, await body(request, 512));
       if (req2.cap.length !== RECOVERY_CAP_BYTES) return fail2("invalid_request");
       return fromReply(await store.registerInbox(inboxId, req2.cap, req2.requestId));
@@ -5169,7 +5338,7 @@ async function publication(request, path, mirror, env) {
   }
   if (m !== ("page" in at ? "PUT" : "DELETE")) return fail2("invalid_request");
   const cap = bearer(request);
-  if (!await admitted(request, env) || cap?.length !== PUBLICATION_CAP_BYTES) return fail2("unauthorized");
+  if (await admittedOwn(request, env) === false || cap?.length !== PUBLICATION_CAP_BYTES) return fail2("unauthorized");
   if (!("page" in at)) return fromReply(await mirror.remove(at.id, cap));
   const page2 = await body(request, PUBLICATION_PAGE_MAX_BYTES);
   if (page2.length === 0) return fail2("invalid_request");

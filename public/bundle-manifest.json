@@ -1,6 +1,6 @@
 {
   "format": "om.web-bundle/1",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "files": [
     {
       "path": ".well-known/security.txt",
@@ -8,8 +8,8 @@
       "bytes": 370
     },
     {
-      "path": "assets/callTransport-5c8_DgbA.js",
-      "sha256": "2129ebc0740edffb258e3566aa96110391a0d58f08c1eda0da32221d14936dcf",
+      "path": "assets/callTransport-C5g8E_wE.js",
+      "sha256": "ed6720884f6e4fe40d691558f5d6ef0fe3ea2a580c8515534be5fa94b077a038",
       "bytes": 472
     },
     {
@@ -28,34 +28,34 @@
       "bytes": 4989
     },
     {
-      "path": "assets/index-BNPLX8oE.js",
-      "sha256": "2b5f3bc536f505fdf3af20effc499f994d5e4844f9033982060ae36d79a852cc",
-      "bytes": 1403953
+      "path": "assets/index-DozaP--6.css",
+      "sha256": "b160b361d22b5b18105417b40e97e9d4b308f9c13bb178b970d4ef8a4713fc12",
+      "bytes": 130226
     },
     {
-      "path": "assets/index-DVj19389.css",
-      "sha256": "0b3cdf5e9b138c6d1db5cb6fe7638435f6c7767c8092e66ca0f3cf532ee29055",
-      "bytes": 113466
+      "path": "assets/index-ijlQPRJT.js",
+      "sha256": "2be7dca7619c0b86e02ae9faf3aac52ffbe7f8d0be597722bfac7ae5b7212661",
+      "bytes": 1548890
     },
     {
-      "path": "assets/media-DnwLSuA-.js",
-      "sha256": "02b4996fdeebbe14964f3b4bb8cf5dafd4a6e973f36c0c648660c64661023db3",
+      "path": "assets/media-CGdMVPaT.js",
+      "sha256": "633769278bd5fe06dd150f2f56869ac0d2eddbc8f3135d38782a4903f701aaba",
       "bytes": 1227
     },
     {
-      "path": "assets/om_wasm-BV48Ierp.wasm",
-      "sha256": "d6bd516791e721cb1a2c5a72acd1d9d9eed53d4027ae93c70cc4d8eed5101ab4",
-      "bytes": 9997817
+      "path": "assets/om_wasm-hHWHtoqK.wasm",
+      "sha256": "9156181a6e23092660e3a62be720f43b18714b63d655af6ede8d9db124d9380a",
+      "bytes": 10492583
     },
     {
-      "path": "assets/om_wasm_groups-Bx7asOQ3.js",
-      "sha256": "e6faf5aa8fa3ea4487f2507aeb656ac92480403b0b645ee4e30b928c99d95e4e",
+      "path": "assets/om_wasm_groups-CaLI15ly.js",
+      "sha256": "8727f4facafbf0f56240161baddf9a3e86fdcbf2c5033c6d9a300d43d076d40f",
       "bytes": 66
     },
     {
-      "path": "assets/om_wasm_groups-CnhqdRD-.wasm",
-      "sha256": "26f8c5ba76607b0561a874a516e73499761e92a2262f38262132c0cfd4db0a4f",
-      "bytes": 11670518,
+      "path": "assets/om_wasm_groups-DUOXOMvB.wasm",
+      "sha256": "81233e5b65c650024e6c3d034590a43b46769143aff171488d4c69258d77a927",
+      "bytes": 12165370,
       "lazy": true
     },
     {
@@ -115,7 +115,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "0e20ed771467ad8777aaaefd4a3bba5dc2a4d08cfe0fafe682db533a71140161",
+      "sha256": "ab2f18d99d01f82d0fe64f9f8272abc740dd4568ffe19100d9e7214305d85f16",
       "bytes": 11472
     },
     {
@@ -150,19 +150,19 @@
     },
     {
       "path": "sw.js",
-      "sha256": "bb1911039a5dc6bb14c4451f426e07166bb709546be8d433a4997b4613cb747c",
-      "bytes": 42388
+      "sha256": "e116da467a871817d1bed448434ea73199c03ba86718ffcb1039f5dfd77aa73c",
+      "bytes": 42497
     }
   ],
   "entry": "index.html",
   "serviceWorker": "sw.js",
   "createdFrom": {
-    "gitCommit": "262619a0b27812ead9db3ccaa2daeb07ae15a6d7"
+    "gitCommit": "c4aa4728d320599268d21ce7bf509ea70f0d299b"
   },
   "signature": {
     "alg": "ed25519",
     "keyId": "om-release-2026-10-28",
-    "sig": "ZVDFToyNH+W4rtftF1srJEwbPE/kuqJ0EGFuoA2Z/WxQ/m8Tzb303mz1Wa3IO3u+jvgLEaQf9vyovbCafYH9BA=="
+    "sig": "g50FT6C0o0SfSOoNQjtVc+Y0UVJcE+cLZW5E3BqMBBuOOL8FsDH0K6TFDb0FLa76rfSy01RDF8RalwY6HWP0AA=="
   },
   "delegation": {
     "format": "om.release-delegation/1",
