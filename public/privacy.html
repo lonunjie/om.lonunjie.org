@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OM privacy policy</title>
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/privacy.css">
+</head>
+<body>
+<nav><a href="/">OM</a></nav>
+<main>
+<h1>OM privacy policy</h1>
+<p>In force from 30 December 2026.</p>
+<p>OM is an open-source messenger, a SeedLife project, published on Google Play by <strong>Majal Mirasol</strong>. Contact: <!--email_off--><a href="mailto:hi@omchat.app" rel="noopener noreferrer">hi@omchat.app</a><!--/email_off-->, or <a href="https://github.com/lonunjie/om/issues" rel="noopener noreferrer">an issue on GitHub</a> (public, so put nothing private there).</p>
+<p>OM is in beta. It has not been independently audited, and we make no security claims.</p>
+<h2>In short</h2>
+<p>We run no service that holds your messages, we have no key that opens them, and the app has no ads, analytics or tracking. It sends us no crash reports.</p>
+<h2>What stays on your device</h2>
+<p>Your chats, contacts, profile and the keys that open your messages. Android's own cloud backup and device transfer are switched off for OM.</p>
+<h2>What leaves your device</h2>
+<p>Everything OM sends travels over encrypted connections. A Beacon keeps a waiting message only for a limited time, until the devices it is for collect it.</p>
+<ul><li><strong>Your profile name and picture</strong> go, encrypted, to the people you chat with.</li><li><strong>Messages and files</strong> are encrypted on your device and can be opened only by the people they are for. They wait at a <strong>Beacon</strong>, a small service in the Cloudflare account of whoever set it up: yours, or the friend's who invited you until you set up your own. A backup you turn on is sealed the same way. A waiting message is kept for 7 days unless it is set otherwise, never more than 14.</li><li><strong>What a Beacon and Cloudflare can see:</strong> that things arrive and are collected, when, how big they are and which internet address they come from, so they may work out who writes to whom. They cannot read private messages.</li><li><strong>Channels are public.</strong> Anyone with a channel's link can read it, Cloudflare included.</li><li><strong>Calls</strong> are encrypted end to end. They go straight between devices where they can, so the people in a call see your internet address. To find that route, the app asks Cloudflare's address lookup server (STUN), so Cloudflare sees your internet address too. When help for calls is set up on a Beacon, calls that cannot go straight, and group calls, can pass through Cloudflare's call service in that Beacon owner's account. It forwards them and cannot hear or see them.</li><li><strong>Optional features you switch on</strong>, such as read receipts, &quot;last seen&quot; and finding each other on the same Wi-Fi, tell the people you chose what their names say. For &quot;last seen&quot;, your Beacon keeps the last time, rounded to five minutes, and stops telling it after 30 days.</li><li><strong>Signing in to Cloudflare</strong> to set up or update a Beacon passes through OM's website, <code>omchat.app</code>, which forwards the setup steps and stores and logs none of them. That website also serves the Beacon's program. Like any website, its host (Cloudflare) handles your internet address under its own terms. Cloudflare, Google or Apple handle the sign-in under theirs.</li><li><strong>Reporting a problem or a person</strong> opens GitHub in your browser. The link fills in the app version and device type, which you can change. Nothing is sent until you send it, and nothing from your chats is added for you.</li></ul>
+<h2>Files in your own storage</h2>
+<p>You can choose to keep copies of files in storage of your own: your Beacon, S3 storage or a NAS, or Google Drive. It is off unless you turn it on. All of them work the same way; what differs is below.</p>
+<ul><li><strong>Sealed:</strong> files are encrypted on your device before they leave it, and the storage service never gets a key. Only your devices can open the stored copies, or someone with your recovery key (or the files code OM shows you instead).</li><li><strong>Pieces, not files:</strong> a file over 16 MB is stored as several pieces, and each of your devices adds a sealed list of the files. Small files are not joined together.</li><li><strong>What the service can see:</strong> your account, how many objects there are, how big each one is, when they are written and your internet address. It cannot see what is in them or your file names.</li><li><strong>Where it goes:</strong> your device talks to your storage directly. None of it reaches us, so we cannot read, sell or share it, use it for ads or train AI on it.</li><li><strong>Never stored:</strong> view-once files and files with a disappearing timer.</li><li><strong>Removing:</strong> when you remove a file from your storage, or delete its message, OM deletes the stored copies the next time it can reach each place. Removing a place, or turning storage off, leaves the sealed files there until you delete them.</li></ul>
+<h3>Your Beacon</h3>
+<p>Files are kept in R2, Cloudflare's file storage, in your own Cloudflare account. Your Beacon, the small program there, passes them in and out. Unlike waiting messages, they stay until you remove them.</p>
+<h3>S3 storage or a NAS</h3>
+<p>The keys you enter stay on your device. The sealed list records only where the storage is.</p>
+<h3>Google Drive</h3>
+<ul><li><strong>What OM can reach:</strong> only the files OM itself creates there (Google's <code>drive.file</code> permission), in a folder named &quot;OM storage&quot;. It cannot see the rest of your Drive.</li><li><strong>What OM reads:</strong> Google's ID number for your account, to tell your Drive apart from another. Not your name or email address.</li><li><strong>Signing in:</strong> Google gives the app a key that lasts one hour. The app keeps it in memory only and forgets it when you close the app.</li><li><strong>Taking back permission:</strong> remove OM in your <a href="https://support.google.com/accounts/answer/13533235" rel="noopener noreferrer">Google Account</a>.</li></ul>
+<p>OM's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+<h2>What we receive and keep</h2>
+<p>The app sends us nothing about you by itself. If you email us, we get your address and what you wrote, in an email inbox hosted by Google. We keep it only as long as needed to answer you and fix the problem, and delete it when you ask. A problem you report on GitHub is public and stays under GitHub's terms until you or we remove it. We do not sell or share your data.</p>
+<h2>Age</h2>
+<p>You must be at least <strong>13</strong> to use OM, everywhere. Some countries set a higher age for a child to agree alone to a service handling personal information. If you are under the age for your country, use OM only with a parent's or guardian's permission.</p>
+<table><thead><tr><th scope="col">Age</th><th scope="col">Countries</th></tr></thead><tbody><tr><td>14</td><td>Austria, Bulgaria, China, Cyprus, Italy, Lithuania, South Korea, Spain</td></tr><tr><td>15</td><td>Czechia, France, Greece, Japan, Slovenia</td></tr><tr><td>16</td><td>Croatia, Germany, Hungary, Ireland, Liechtenstein, Luxembourg, Malta, Netherlands, Poland, Romania, Slovakia</td></tr><tr><td>18</td><td>India, Indonesia, Nigeria, Saudi Arabia, South Africa, United Arab Emirates</td></tr></tbody></table>
+<p>This is our best understanding and not legal advice. Where your country's law asks for a higher age or for something more, the law applies. OM is not made for children under 13. If you believe a child under 13 is using it, write to us.</p>
+<h2>Permissions</h2>
+<p>Each is asked only when you use what needs it.</p>
+<table><thead><tr><th scope="col">Permission</th><th scope="col">Used for</th></tr></thead><tbody><tr><td>Camera</td><td>video calls, photos and video messages, scanning a code</td></tr><tr><td>Microphone</td><td>calls and voice messages</td></tr><tr><td>Location</td><td>sharing where you are with a chat you choose, when you press it. Never in the background</td></tr><tr><td>Notifications</td><td>message alerts you turned on. The app keeps a connection to your Beacon; no push service is used, and the alert holds no name or message</td></tr></tbody></table>
+<p>The app shows its pages with Android's System WebView, a part of your phone that Google provides under its own policy.</p>
+<h2>Deleting your profile</h2>
+<p>In OM, open <strong>Settings</strong>, your profile, <strong>Delete this profile</strong>. This closes it for good: your chats and keys are removed from the device, your invitations and address stop working and what waits for you at your Beacon is removed. People you talked with keep their own copies. The Beacon stays in your Cloudflare account, where you can delete it. Files you kept in your own storage, such as Google Drive, stay there, sealed, until you delete them. Uninstalling the app removes its data from the phone but does not close the profile.</p>
+<p>If you no longer have the app: delete the Beacon (Workers) in your Cloudflare account, which removes what it held. We hold no account for you that we could delete. Write to the contact above if you need help.</p>
+<h2>Changes</h2>
+<p>Changes are made to this page, and its history is public in the OM repository.</p>
+</main>
+</body>
+</html>

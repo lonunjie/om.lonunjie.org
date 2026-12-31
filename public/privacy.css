@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; }
+body { margin: 0 auto; max-width: 42rem; padding: 1rem 1.25rem 3rem; font: 1rem/1.6 system-ui, sans-serif; overflow-wrap: break-word; }
+nav a { font-weight: 700; text-decoration: none; }
+h1, h2, h3 { line-height: 1.25; }
+h2 { margin-top: 2rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid GrayText; padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }

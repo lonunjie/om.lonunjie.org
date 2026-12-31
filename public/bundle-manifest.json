@@ -1,16 +1,21 @@
 {
   "format": "om.web-bundle/1",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "files": [
     {
-      "path": ".well-known/security.txt",
-      "sha256": "0107e9e6a5b49c21451f7f074c8488e47080fe810f387273fc34a12f59d5494f",
-      "bytes": 365
+      "path": ".well-known/assetlinks.json",
+      "sha256": "a0bfef6a27ef7b97687236b9f1c13ff9744975195216a76539560eddada4388a",
+      "bytes": 532
     },
     {
-      "path": "assets/callTransport-B9GirUJ0.js",
-      "sha256": "738e8ebd57812a8d8fda1732b487f529245532a90089b2fe93a51c330730b6ad",
-      "bytes": 472
+      "path": ".well-known/security.txt",
+      "sha256": "c5353528f9722e4b37b18badb0c6e0ff74eceacad91d7e252e8711f174c67687",
+      "bytes": 350
+    },
+    {
+      "path": "assets/callTransport-B6Wtpx-Q.js",
+      "sha256": "c18fbdcc78319fb365e62bfc3fcba6cf0f1536d39a8aa60bf8bcd0e0544820e7",
+      "bytes": 476
     },
     {
       "path": "assets/decoder.worker-C7iEOpzl.js",
@@ -23,45 +28,75 @@
       "bytes": 3853
     },
     {
+      "path": "assets/es-CRxag_ag.js",
+      "sha256": "96ff0cb1abc0c86fa51495d8a96eab2b4b7da3cc128e169a0a55357825d67508",
+      "bytes": 338160
+    },
+    {
       "path": "assets/group-sframe-worker-CzUK1jTT.js",
       "sha256": "3d3182f3f29eb2818d27f22feb28590150c90c1b3fb5f87d3a9604fdf8ec3094",
       "bytes": 4989
     },
     {
-      "path": "assets/index-CbxT6Ngv.css",
-      "sha256": "e6bc921d5bb9f6d6033e249040d0eebdb8fae04ad1c0314daf95f07bde5d3ba1",
-      "bytes": 135051
+      "path": "assets/http-BHJm3t4_.js",
+      "sha256": "81e7e7e239485752f60540cd9025b8e0ce45d9d13e33b879cef14714810b4684",
+      "bytes": 26646
     },
     {
-      "path": "assets/index-eMT2hLrN.js",
-      "sha256": "4dd07088c472f8535fddeebc79240b4ec01772bd844cb1d2075932e817dd3bba",
-      "bytes": 1584243
+      "path": "assets/index-DGDv-oI6.js",
+      "sha256": "db334dd84cb5e1281bb0f8f8d4c8929cc683a8007316bdd8fc8806f652a253f3",
+      "bytes": 1997854
     },
     {
-      "path": "assets/media-C1QPRFpc.js",
-      "sha256": "ff1552608c423fbb06f1f7398a1b0a5dc11abf3a260ca8c2407a3947e0eafb9d",
-      "bytes": 1227
+      "path": "assets/index-vL3YnAsI.css",
+      "sha256": "f5043ff3f77a1c875763630f13e4a3c1bd40e8f656609fc74bce1723ae0d8eb0",
+      "bytes": 160870
     },
     {
-      "path": "assets/om_wasm-hsu2p3NE.wasm",
-      "sha256": "584b53cd304529b876cf197ac73ed8e363b45790ed82c3db46a837e6e8d6b7ee",
-      "bytes": 10705218
+      "path": "assets/media-ByxsfAa4.js",
+      "sha256": "ad091b972ffc84dd7f4fb2ced244d130e5ad7285d44397c0a8adf556e547f279",
+      "bytes": 1231
     },
     {
-      "path": "assets/om_wasm_groups-B_Bm0tVg.wasm",
-      "sha256": "c5882e511c40abe4a25d77f9594b1a89a754fd20d90a138324fcf3a94ac64104",
-      "bytes": 12391869,
-      "lazy": true
+      "path": "assets/media-sfu-Cxxoh51d.js",
+      "sha256": "ca748b4794c2ad8232fc797bec9199f2e858c189913434c10a5f8685a6bf07ce",
+      "bytes": 2359
     },
     {
-      "path": "assets/om_wasm_groups-C5xH9z9j.js",
-      "sha256": "f757380ffafc225fdf9025ecf02b4ba9537415d6462374657daef35566ef3bf3",
+      "path": "assets/media-sfu-D_tWigcN.js",
+      "sha256": "abf7e2939d74999c2d3603220a173e16c75aae0c234785d0268d04f2bfe1df1c",
+      "bytes": 63
+    },
+    {
+      "path": "assets/om_wasm-B1LPKRmF.wasm",
+      "sha256": "541566c3841f101b7b34d531276b0dcaa805445ea194d973bb40c99788220bba",
+      "bytes": 13001391
+    },
+    {
+      "path": "assets/om_wasm_groups-CjlMpkwE.js",
+      "sha256": "302ba2614135d5340869f8459b1fa88f254b59885e51e41938892b0ba7955316",
       "bytes": 66
+    },
+    {
+      "path": "assets/om_wasm_groups-J1KNBJ6K.wasm",
+      "sha256": "fc56ffdb7e401614dafbbc15d814e03657dbdcac73626a9646814911dd79f526",
+      "bytes": 14691153,
+      "lazy": true
     },
     {
       "path": "assets/sframe-worker-ByVTr7-h.js",
       "sha256": "69e6dd438e264dd2dc01ab7829b6e4bcf4a3bcfd9ccc912eeb191ec7488d1675",
       "bytes": 4225
+    },
+    {
+      "path": "assets/transport-Cj2IcimF.js",
+      "sha256": "82df70449a3309ff0c638615cb4726b35cdba9da7c4c8a7304e9ec5174bcf756",
+      "bytes": 6933
+    },
+    {
+      "path": "assets/zh-Hans-bi0EyxiU.js",
+      "sha256": "cbb474a627831007bc0e7344e27639b4c370001e8eb851c397ab06b5dec78978",
+      "bytes": 314260
     },
     {
       "path": "icons/apple-touch-icon.png",
@@ -115,8 +150,8 @@
     },
     {
       "path": "index.html",
-      "sha256": "ec867e365f1861e5a8e2084f9575ac034d0a759fe49aa55fc4903327cd1e6e8d",
-      "bytes": 11457
+      "sha256": "fa150d5f9479e733f9f0ca15b1f689468d7b8884d5b4e007de89cb40e1ba8719",
+      "bytes": 11997
     },
     {
       "path": "licenses.txt",
@@ -125,13 +160,23 @@
     },
     {
       "path": "manifest.webmanifest",
-      "sha256": "31e57d5885d6ec406029942dcd79478d3724838822dd63bf2f70560f724ba114",
-      "bytes": 1916
+      "sha256": "830763bc2aa8a088ee4da4463031de247002995acd11695434155b9eef75b619",
+      "bytes": 1909
     },
     {
       "path": "og-image.png",
-      "sha256": "88a397939903af2bbdccec4c8d775a7fa7458ffa5f96559ec51b394c23b4d7a9",
-      "bytes": 44581
+      "sha256": "0d29682bc88be280b1814b3b9b52c8b479c5754716fb14b1f84ec037c4cf919d",
+      "bytes": 181179
+    },
+    {
+      "path": "privacy.css",
+      "sha256": "cd3837e017f004c0faa52a0b2d94b99f598055d1134377f38df39749f353a9ab",
+      "bytes": 435
+    },
+    {
+      "path": "privacy.html",
+      "sha256": "1a437a90cb6a3d97cf4c3c185cd75967398571a487ce214d3d952b5a81f20f94",
+      "bytes": 9670
     },
     {
       "path": "robots.txt",
@@ -150,19 +195,19 @@
     },
     {
       "path": "sw.js",
-      "sha256": "409f3f64deb09d1c1d9d297c98a19d06e0e06bd78e9a22a132095bc6eee1793f",
+      "sha256": "3c31711ca4c36cf8ecfb1c89d654174f8456cff7c3ae0ce457a55db76d00e630",
       "bytes": 42497
     }
   ],
   "entry": "index.html",
   "serviceWorker": "sw.js",
   "createdFrom": {
-    "gitCommit": "6b878825c14aaa0d0fded3a4b82f7c4b33e96a3b"
+    "gitCommit": "6ee291572c7a21821e08957bbe53d437b7a35d2f"
   },
   "signature": {
     "alg": "ed25519",
     "keyId": "om-release-2026-10-28",
-    "sig": "Sq0to714n36IlU0A32n2M5Wq74fJvfBf/YxZRmbe8Q0j33G9PqjTbZ19UEp4RfWPmIlstx5xRlTmJ90viD18Bw=="
+    "sig": "TUMQqyB8jSuOn12TiemfJAkFH6KT35Z7I4ewGcbI/DOwfKhDWi9jrQbhMcvGVOyiH+//KuyGD2xP258ATwHADw=="
   },
   "delegation": {
     "format": "om.release-delegation/1",

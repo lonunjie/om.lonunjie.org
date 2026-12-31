@@ -422,6 +422,7 @@ function open(bytes) {
   return o;
 }
 __name(open, "open");
+var encodeDepositRequest = /* @__PURE__ */ __name((r) => encode(map([[0, API_MAJOR], [1, r.requestId], [2, r.cap], [3, r.envelope], [4, r.expiresAt]])), "encodeDepositRequest");
 function decodeDepositRequest(b) {
   const o = open(b);
   const requestId = o.bytes(1, ID, ID);
@@ -643,6 +644,10 @@ function parseDeposit(bytes) {
   throw new CborError("not a SealedDeliveryEnvelope or MessageRequest");
 }
 __name(parseDeposit, "parseDeposit");
+function encodeDoorbell(random, expiresAt) {
+  return encode(map([[0, 23], [1, 1], [2, 1], [3, random(16)], [4, random(16)], [5, random(PROFILE1_HPKE_ENC_LENGTH)], [6, random(PROFILE1_CIPHERTEXT_LENGTHS[0] ?? 1040)], [7, expiresAt]]));
+}
+__name(encodeDoorbell, "encodeDoorbell");
 
 // ../../packages/om-home-wire/src/bundle.ts
 function readBundleFacts(bundle) {
@@ -868,6 +873,7 @@ var encodeVetoList = /* @__PURE__ */ __name((vetoes) => encode(map([[0, API_MAJO
 
 // ../../packages/om-home-wire/src/push.ts
 var PUSH_FEATURE = "om.relay.push.v1";
+var PUSH_GUEST_FEATURE = "om.relay.push.guest.v1";
 var PUSH_PATHS = { key: "/v1/push/key", subscription: "/v1/push/subscription" };
 var PUSH_LIMITS = {
   /** Devices that may be registered for one mailbox. */
@@ -1216,6 +1222,18 @@ var PUBLICATIONS_PATH = "/v1/publications";
 var PUBLICATION_PAGE_TYPE = "application/cbor-seq";
 var PUBLICATION_CAP_BYTES = 32;
 var PUBLICATION_PAGE_MAX_BYTES = 64 * 1024;
+var PUBLICATION_PAGE_MAX_INDEX = 999999;
+function segment(b) {
+  if (b.length !== 32) throw new CborError("expected 32 bytes");
+  return toBase64Url(b);
+}
+__name(segment, "segment");
+var publicationPath = /* @__PURE__ */ __name((id) => `${PUBLICATIONS_PATH}/${segment(id)}`, "publicationPath");
+function publicationPagePath(id, log, page2) {
+  if (!Number.isSafeInteger(page2) || page2 < 0 || page2 > PUBLICATION_PAGE_MAX_INDEX) throw new CborError("page out of range");
+  return `${publicationPath(id)}/${log === "control" ? log : segment(log)}/${String(page2)}`;
+}
+__name(publicationPagePath, "publicationPagePath");
 function bytes32(s) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(s)) return void 0;
   const b = fromBase64Url(s);
@@ -1223,14 +1241,167 @@ function bytes32(s) {
 }
 __name(bytes32, "bytes32");
 function parsePublicationPath(path) {
-  const m = /^\/v1\/publications\/([^/]+)(?:\/([^/]+)\/(0|[1-9]\d{0,5}))?$/.exec(path);
+  const m = /^\/v1\/publications\/([^/]+)(?:\/([^/]+)(?:\/(0|[1-9]\d{0,5}))?)?$/.exec(path);
   const id = bytes32(m?.[1] ?? "");
   if (!m || !id) return void 0;
   const log = m[2];
   if (log === void 0) return { id };
+  if (m[3] === void 0) return bytes32(log) !== void 0 ? { id, log } : void 0;
   return log === "control" || bytes32(log) !== void 0 ? { id, log, page: Number(m[3]) } : void 0;
 }
 __name(parsePublicationPath, "parsePublicationPath");
+var FOLLOWER_SEALED_MAX_BYTES = 2048;
+function parseFollowerPath(path) {
+  const m = /^\/v1\/publications\/([^/]+)\/followers(?:\/([^/]+))?$/.exec(path);
+  const id = bytes32(m?.[1] ?? "");
+  if (!m || !id) return void 0;
+  if (m[2] === void 0) return { id };
+  const follower = bytes32(m[2]);
+  return follower === void 0 ? void 0 : { id, follower };
+}
+__name(parseFollowerPath, "parseFollowerPath");
+
+// ../../packages/om-home-wire/src/watch.ts
+var WATCH_FEATURE = "om.relay.watch.v1";
+var WATCH_PATH = "/v1/push/watch";
+var WATCH_LIMITS = {
+  /** Pages one registration may name. */
+  perDevice: 48,
+  /** Largest registration body, bytes. */
+  maxBodyBytes: 16 * 1024
+};
+var HEX64 = /^[0-9a-f]{64}$/;
+var ETAG = /^[A-Za-z0-9_-]{43}$/;
+function parseWatch(v) {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return void 0;
+  const o = v;
+  const { base, publication: publication2, log, page: page2, etag, more } = o;
+  if (typeof base !== "string" || base.length === 0 || base.length > 512 || typeof publication2 !== "string" || !HEX64.test(publication2)) return void 0;
+  if (typeof log !== "string" || log !== "control" && !HEX64.test(log)) return void 0;
+  if (typeof page2 !== "number" || !Number.isSafeInteger(page2) || page2 < 0 || page2 >= PUBLICATION_PAGE_MAX_INDEX) return void 0;
+  if (etag !== void 0 && (typeof etag !== "string" || !ETAG.test(etag))) return void 0;
+  if (more !== void 0 && typeof more !== "boolean") return void 0;
+  return { base, publication: publication2, log, page: page2, ...etag === void 0 ? {} : { etag }, ...more === true ? { more } : {} };
+}
+__name(parseWatch, "parseWatch");
+function parseWatchRequest(text2) {
+  let v;
+  try {
+    v = JSON.parse(text2);
+  } catch {
+    return void 0;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return void 0;
+  const { endpoint, watches } = v;
+  if (typeof endpoint !== "string" || endpoint.length === 0 || !Array.isArray(watches) || watches.length > WATCH_LIMITS.perDevice) return void 0;
+  const out = [];
+  for (const w of watches) {
+    const parsed = parseWatch(w);
+    if (parsed === void 0) return void 0;
+    out.push(parsed);
+  }
+  return { endpoint, watches: out };
+}
+__name(parseWatchRequest, "parseWatchRequest");
+function checkWatchBase(base, loopback = false) {
+  let u;
+  try {
+    u = new URL(base);
+  } catch {
+    return void 0;
+  }
+  if (u.username !== "" || u.password !== "" || u.search !== "" || u.hash !== "" || base.includes("#") || base.includes("?")) return void 0;
+  const normal = `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+  const host = u.hostname.toLowerCase();
+  if (loopback && u.protocol === "http:" && host === "127.0.0.1") return normal;
+  if (u.protocol !== "https:" || u.port !== "" || !host.includes(".") || host.endsWith(".") || host.startsWith("[") || /^[0-9.]+$/.test(host)) return void 0;
+  return /\.(localhost|local|internal|home\.arpa|invalid)$/.test(host) ? void 0 : normal;
+}
+__name(checkWatchBase, "checkWatchBase");
+
+// ../../packages/om-home-wire/src/room.ts
+var ROOM_FEATURE = "om.room.fanout.v1";
+var ROOMS_PATH = "/v1/rooms";
+var ROOM_ID_BYTES = 32;
+var ROOM_CAP_BYTES = 32;
+var ROOM_HANDLE_BYTES = 16;
+var ROOM_ITEM_MAX_BYTES = 133e3;
+var ROOM_REGISTER_MAX = 64;
+var ROOM_PAGE_MAX_ITEMS = 256;
+var ROOM_BELL_URI_MAX = 256;
+var ROOM_BELL_CAP_MIN = 32;
+var ROOM_BELL_CAP_MAX = 64;
+var ROOM_PAGE_MAX_BYTES = 1024 * 1024;
+var ROOM_PAGE_REPLY_MAX = ROOM_PAGE_MAX_BYTES + ROOM_ITEM_MAX_BYTES + 16 * ROOM_PAGE_MAX_ITEMS;
+var ROOM_SUBPROTOCOL = "om-room.v1";
+function parseRoomPath(path) {
+  const m = /^\/v1\/rooms\/([A-Za-z0-9_-]{43})(\/devices|\/devices\/revoke|\/registration|\/items|\/items\/after\/(0|[1-9]\d{0,14})|\/wake|\/doorbell)?$/.exec(path);
+  if (!m || m[1] === void 0) return void 0;
+  const id = fromBase64Url(m[1]);
+  if (id.length !== ROOM_ID_BYTES || toBase64Url(id) !== m[1]) return void 0;
+  if (m[3] !== void 0) return { id, op: "read", after: Number(m[3]) };
+  const op = m[2] === void 0 ? "room" : m[2] === "/devices/revoke" ? "revoke" : m[2].slice(1);
+  return { id, op };
+}
+__name(parseRoomPath, "parseRoomPath");
+var head2 = /* @__PURE__ */ __name((v) => {
+  const o = new Obj(decode(v));
+  if (o.uint(0) !== 1) throw new CborError("unsupported version");
+  return o;
+}, "head");
+function decodeRoomRegister(b) {
+  const o = head2(b);
+  const list2 = o.mapList(2, ROOM_REGISTER_MAX);
+  o.done();
+  if (list2.length === 0) throw new CborError("no devices");
+  return list2.map((d) => {
+    const out = { handle: d.bytes(0, ROOM_HANDLE_BYTES, ROOM_HANDLE_BYTES), read: d.bytes(1, ROOM_CAP_BYTES, ROOM_CAP_BYTES), write: d.bytes(2, ROOM_CAP_BYTES, ROOM_CAP_BYTES) };
+    d.done();
+    return out;
+  });
+}
+__name(decodeRoomRegister, "decodeRoomRegister");
+function decodeRoomRevoke(b) {
+  const o = head2(b);
+  const handles = o.byteList(2, 1, ROOM_REGISTER_MAX, ROOM_HANDLE_BYTES, ROOM_HANDLE_BYTES);
+  o.done();
+  return handles;
+}
+__name(decodeRoomRevoke, "decodeRoomRevoke");
+function decodeRoomRotate(b) {
+  const o = head2(b);
+  const next = o.bytes(2, ROOM_CAP_BYTES, ROOM_CAP_BYTES);
+  o.done();
+  return next;
+}
+__name(decodeRoomRotate, "decodeRoomRotate");
+var bellChecked = /* @__PURE__ */ __name((b) => {
+  if (b.relayUri.length < 1 || b.relayUri.length > ROOM_BELL_URI_MAX || b.cap.length < ROOM_BELL_CAP_MIN || b.cap.length > ROOM_BELL_CAP_MAX) throw new CborError("bad doorbell route");
+  return b;
+}, "bellChecked");
+function decodeRoomBell(bytes) {
+  const o = head2(bytes);
+  const out = { relayUri: o.text(2, 1, ROOM_BELL_URI_MAX), cap: o.bytes(3, ROOM_BELL_CAP_MIN, ROOM_BELL_CAP_MAX) };
+  o.done();
+  return bellChecked(out);
+}
+__name(decodeRoomBell, "decodeRoomBell");
+var encodeRoomReceipt = /* @__PURE__ */ __name((seq) => encode(map([[0, 1], [1, seq]])), "encodeRoomReceipt");
+function encodeRoomPage(page2) {
+  return encode(map([[0, 1], [1, page2.items.map((i) => [i.seq, i.bytes])], [2, page2.more], [3, page2.head], [4, page2.floor]]));
+}
+__name(encodeRoomPage, "encodeRoomPage");
+function decodeRoomSocketAuth(b) {
+  const o = head2(b);
+  const read = o.bytes(1, ROOM_CAP_BYTES, ROOM_CAP_BYTES);
+  o.done();
+  return read;
+}
+__name(decodeRoomSocketAuth, "decodeRoomSocketAuth");
+function encodeRoomSocketEvent(e) {
+  return e.kind === "ready" ? encode(map([[0, 1], [1, 1], [2, e.head]])) : encode(map([[0, 1], [1, 2], [2, e.seq], [3, e.bytes]]));
+}
+__name(encodeRoomSocketEvent, "encodeRoomSocketEvent");
 
 // ../../packages/om-home-wire/src/index.ts
 var FEATURES = {
@@ -1253,6 +1424,8 @@ var FEATURES = {
   introGate: "om.intro.v1",
   /** A bounded encrypted blob spool (put, get, delete by capability); offered only where the Home has owner admission (docs/reports/2026-11-04-attachments-home-status.md). */
   blobSpool: "om.blob.spool.v1",
+  /** Kept objects of the owner's storage pool in their own bucket (ADR-0419, ADR-0425; home-api.md section 11). Owner and device admissions only. */
+  pool: "om.pool.v1",
   /** The usage read of the personal limits profile (admin capability; see usage.ts). */
   relayUsage: USAGE_FEATURE,
   /** The owner reads which signed release the Home runs (ADR-0358, home-api.md section 3.6); offered only where the Home has owner admission. */
@@ -1261,19 +1434,27 @@ var FEATURES = {
   recoveryStore: RECOVERY_FEATURE,
   /** Optional push wake: an empty, signed push to a browser endpoint the owner registered, only when nobody is listening (ADR-0210). Offered only where the Home has owner admission. */
   relayPush: PUSH_FEATURE,
+  /** Optional: a hosted guest may register push for its own mailboxes (ADR-0354 amendment 2026-12-31). Offered with push and guest passes. */
+  relayPushGuest: PUSH_GUEST_FEATURE,
+  /** Optional: the Home looks at channel pages elsewhere and wakes a device when one grows (ADR-0365 amendment). Offered with push. */
+  relayWatch: WATCH_FEATURE,
   mediaTurn: MEDIA_FEATURE,
   /** Group-call forwarding through the owner's forwarder, by seat index only (ADR-0305); offered only with a forwarding backend, the usage meter and owner admission. */
   mediaSfu: MEDIA_SFU_FEATURE,
   /** Guest passes and hosted guests (ADR-0354, home-api.md section 3.4); offered only where the Home has owner admission and the guest registry. */
   sponsorship: "om.sponsorship.v1",
+  /** Review and tester links: throwaway accounts from a link (ADR-0461, home-api.md section 12). Only on a Beacon kept for review. */
+  reviewLinks: "om.review.links.v1",
   /** One person's linked devices share this Home, each with an admission of its own (ADR-0377, home-api.md section 3.7); offered only where the Home has owner admission and the registry. */
   deviceAdmissions: DEVICES_FEATURE,
   /** The pages of a channel's append-only logs (ADR-0365, home-api.md section 9); offered only where the Home has owner admission. */
-  publicationMirror: PUBLICATION_FEATURE
+  publicationMirror: PUBLICATION_FEATURE,
+  /** One queue per group, written once and read by every device of the group (ADR-0332, ADR-0420, home-api.md section 10); offered only where the Home has owner admission. */
+  roomFanout: ROOM_FEATURE
 };
 
 // package.json
-var version = "0.6.0";
+var version = "0.7.0";
 
 // src/media-owner.ts
 function mediaOwnerHash(named, admission) {
@@ -1437,9 +1618,27 @@ var LIMITS = {
   descriptorReadRefillSeconds: 5,
   /** Publication mirror (ADR-0365 decision 5): channels per Home, bytes per channel, and each channel's read bucket (all readers together). */
   maxPublications: 10,
-  maxPublicationBytes: 16 * 1024 * 1024,
+  maxPublicationBytes: 64 * 1024 * 1024,
   publicationReadBurst: 600,
   publicationReadRefillPerSecond: 1,
+  maxFollowers: 5e3,
+  maxFollowerNames: 500,
+  /** Group queues (ADR-0332, ADR-0420): queues per Home, devices registered in all of them (the free-plan budget of one 2,000-device group or about four of 512), and what one queue holds. */
+  maxRooms: 10,
+  maxRoomDevices: 2e3,
+  maxRoomBytes: 32 * 1024 * 1024,
+  maxRoomItems: 16384,
+  /** Per read capability: about 60 reads a day with a burst of 10. A device with its socket open is pushed new items and reads only to catch up. */
+  roomReadBurst: 10,
+  roomReadRefillSeconds: 1440,
+  maxRoomWaitingSockets: 64,
+  /** Doorbells (ADR-0332 rule 6): at most one an hour and eight a day per device, rung a moment after the write, in batches that fit one alarm run. */
+  roomBellSeconds: 3600,
+  roomBellsPerDay: 8,
+  roomBellDelaySeconds: 2,
+  roomBellBatch: 40,
+  /** A queue nobody wrote to or read for this long is removed with its devices. */
+  roomIdleDays: 400,
   /** IntroGate. */
   maxTicketsPerService: 256,
   maxTicketUses: 16,
@@ -1493,17 +1692,31 @@ var PERSONAL_LIMITS = {
   maxRecoveryRecords: 4,
   maxRecoveryInboxes: 4
 };
+var STORE_BLOB_LIMITS = {
+  maxBlobSpoolBytes: 2 * 1024 * 1024 * 1024,
+  maxBlobBytes: 16 * 1024 * 1024,
+  maxBlobs: 4096
+};
+var POOL_LIMITS = {
+  maxPoolBytes: 7 * 1024 * 1024 * 1024,
+  maxObjectBytes: 16 * 1024 * 1024,
+  maxObjects: 2e4
+};
 var GUEST_LIMITS = {
   /** Hosted guests at once, and new passes redeemed per UTC day (operator, 2026-12-21). Past either, an invite still works: the person goes to normal setup. */
   maxGuests: 10,
   passesPerDay: 5,
   /** Passes minted and not yet redeemed, so a runaway client cannot grow the registry. */
   maxOpenPasses: 32,
+  /** A place from a group link nobody has approved stops counting, and can make nothing new, after this long (ADR-0453). */
+  unapprovedSeconds: DAY,
   maxPassSeconds: 14 * DAY,
   /** A grant lasts 30 days from redemption and is not renewable (finishing setup replaces it). */
   grantSeconds: 30 * DAY,
   /** Resources one guest may create in all: queues, key pools, descriptors, introduction services. */
   resources: 12,
+  /** Push registrations one guest may hold in all (a mailbox and a browser each), apart from the owner's own (ADR-0354 amendment 2026-12-31). */
+  pushSubscriptions: 12,
   maxQueueItems: 64,
   maxQueueBytes: 1024 * 1024,
   /** The ordinary single-deposit size: a first-contact reply carries key material and is larger than a padded chat message (found by the guest-journey e2e: a 20 000 byte cap refused the owner's acceptance). The 1 MiB queue cap and the blob spool (owners only) keep a guest small. */
@@ -1533,7 +1746,19 @@ var profileOf = /* @__PURE__ */ __name((env) => {
 }, "profileOf");
 var hasOwner = /* @__PURE__ */ __name((raw) => (raw ?? "").split(",").some((h) => /^[0-9a-f]{64}$/.test(h.trim().toLowerCase())), "hasOwner");
 var usageOn = /* @__PURE__ */ __name((env) => env.USAGE !== void 0 && env.OM_USAGE !== "0" && (profileOf(env) === "personal" || hasOwner(env.OM_ADMISSION)), "usageOn");
+var blobLimitsOf = /* @__PURE__ */ __name((env) => env.OM_STORE === void 0 ? { maxBlobBytes: LIMITS.maxBlobBytes, maxBlobSpoolBytes: limitsOf(env).maxBlobSpoolBytes, maxBlobs: limitsOf(env).maxBlobs } : STORE_BLOB_LIMITS, "blobLimitsOf");
 var limitsOf = /* @__PURE__ */ __name((env) => profileOf(env) === "personal" ? { ...LIMITS, ...PERSONAL_LIMITS } : LIMITS, "limitsOf");
+var TESTER_LIMITS = {
+  accountDays: 7,
+  /** A link's default life; the owner may choose another, or none (the store review link). */
+  linkDays: 14,
+  defaultLiveAccounts: 20,
+  maxLiveAccounts: 100,
+  maxLinks: 16,
+  /** Queues, key pools, descriptors and introduction services one tester account may make. */
+  resources: 24,
+  labelChars: 40
+};
 
 // src/sql.ts
 var ROWS_BATCH_DEFAULT = 64;
@@ -2133,10 +2358,16 @@ import { DurableObject as DurableObject2 } from "cloudflare:workers";
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
 CREATE TABLE IF NOT EXISTS subs (label TEXT NOT NULL, id TEXT NOT NULL, endpoint TEXT NOT NULL, expires_at INTEGER NOT NULL, last_sent INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, day_count INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (label, id));
+CREATE TABLE IF NOT EXISTS watches (sub TEXT NOT NULL, base TEXT NOT NULL, publication TEXT NOT NULL, log TEXT NOT NULL, page INTEGER NOT NULL, etag TEXT NOT NULL, more INTEGER NOT NULL, checked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub, base, publication, log));
+CREATE TABLE IF NOT EXISTS guest_labels (label TEXT PRIMARY KEY, guest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS guest_days (guest TEXT PRIMARY KEY, day INTEGER NOT NULL, sent INTEGER NOT NULL);
 `;
 var MAX_FAILURES = 5;
 var SEND_TIMEOUT_MS = 8e3;
 var JWT_SECONDS = 6 * 3600;
+var WATCH_INTERVAL_SECONDS = 30 * 60;
+var WATCH_BATCH = 12;
+var watchLabel = /* @__PURE__ */ __name((id) => `w:${id}`, "watchLabel");
 var positive = /* @__PURE__ */ __name((v, fallback) => {
   const n = Number(v);
   return v !== void 0 && v.trim() !== "" && Number.isSafeInteger(n) && n >= 0 ? n : fallback;
@@ -2187,20 +2418,24 @@ var PushHub = class extends DurableObject2 {
   async publicKey() {
     return (await this.vapid()).pub;
   }
-  async register(label, endpoint, subject) {
+  /** `guest`: the hosted guest whose mailbox this is, and when its place ends. */
+  async register(label, endpoint, subject, guest) {
     if (!checkPushEndpoint(endpoint, extraPushHosts(this.env)).ok) return { ok: false, error: "invalid_request" };
     const now = nowSeconds();
     run(this.sql, "DELETE FROM subs WHERE expires_at <= ?", now);
     const id = await pushSubscriptionId(endpoint);
-    const expiresAt = now + PUSH_LIMITS.lifetimeSeconds;
+    const expiresAt = Math.min(now + PUSH_LIMITS.lifetimeSeconds, guest?.until ?? Infinity);
     const have = one(this.sql, "SELECT COUNT(*) AS n FROM subs WHERE label = ? AND id = ?", label, id)?.n === 1;
     if (!have) {
       if ((one(this.sql, "SELECT COUNT(*) AS n FROM subs WHERE label = ?", label)?.n ?? 0) >= PUSH_LIMITS.perQueue) return { ok: false, error: "quota" };
-      if ((one(this.sql, "SELECT COUNT(*) AS n FROM subs")?.n ?? 0) >= PUSH_LIMITS.perHome) return { ok: false, error: "quota" };
+      const [held2, most] = guest === void 0 ? [one(this.sql, "SELECT COUNT(*) AS n FROM subs WHERE label NOT IN (SELECT label FROM guest_labels)"), PUSH_LIMITS.perHome] : [one(this.sql, "SELECT COUNT(*) AS n FROM subs WHERE label IN (SELECT label FROM guest_labels WHERE guest = ?)", guest.id), GUEST_LIMITS.pushSubscriptions];
+      if ((held2?.n ?? 0) >= most) return { ok: false, error: "quota" };
       run(this.sql, "INSERT INTO subs (label, id, endpoint, expires_at) VALUES (?, ?, ?, ?)", label, id, endpoint, expiresAt);
     } else {
       run(this.sql, "UPDATE subs SET expires_at = ?, failures = 0 WHERE label = ? AND id = ?", expiresAt, label, id);
     }
+    if (guest !== void 0) run(this.sql, "INSERT OR REPLACE INTO guest_labels (label, guest) VALUES (?, ?)", label, guest.id);
+    run(this.sql, "DELETE FROM guest_labels WHERE label NOT IN (SELECT label FROM subs)");
     setMeta(this.sql, "subject", subject);
     await this.vapid();
     return { ok: true, id, expiresAt };
@@ -2208,15 +2443,143 @@ var PushHub = class extends DurableObject2 {
   async unregister(label, endpoint) {
     run(this.sql, "DELETE FROM subs WHERE label = ? AND id = ?", label, await pushSubscriptionId(endpoint));
   }
+  /** A guest's place ended: its registrations go at once. */
+  dropGuest(guest) {
+    run(this.sql, "DELETE FROM subs WHERE label IN (SELECT label FROM guest_labels WHERE guest = ?)", guest);
+    run(this.sql, "DELETE FROM guest_labels WHERE guest = ?", guest);
+    run(this.sql, "DELETE FROM guest_days WHERE guest = ?", guest);
+  }
+  /**
+   * How many of `wanted` pushes a guest may still have today: all its registrations together get what one of the owner's gets. Counted
+   * apart from the registrations, so that registering again does not start the day over.
+   */
+  takeGuestPushes(guest, wanted, today, perDay) {
+    run(this.sql, "DELETE FROM guest_days WHERE day < ?", today);
+    const sent = one(this.sql, "SELECT sent FROM guest_days WHERE guest = ?", guest)?.sent ?? 0;
+    const may = Math.max(0, Math.min(wanted, perDay - sent));
+    if (may > 0) run(this.sql, "INSERT OR REPLACE INTO guest_days (guest, day, sent) VALUES (?, ?, ?)", guest, today, sent + may);
+    return may;
+  }
+  /** Whether the guest's place is still live; what cannot be asked is not sent to (a push is only a hint). */
+  async guestLive(guest, now) {
+    const { GUESTS } = this.env;
+    if (GUESTS === void 0) return false;
+    let until;
+    try {
+      until = await GUESTS.get(GUESTS.idFromName("guests")).liveUntil(guest, now);
+    } catch {
+      return false;
+    }
+    if (until === 0) this.dropGuest(guest);
+    return until !== 0;
+  }
+  get watchInterval() {
+    return positive(this.env.OM_WATCH_INTERVAL_SECONDS, WATCH_INTERVAL_SECONDS);
+  }
+  get watchLoopback() {
+    return this.env.OM_WATCH_LOOPBACK === "1";
+  }
+  /** Replaces what one device watches. An empty list ends it. */
+  async watch(endpoint, watches, subject) {
+    if (watches.some((w) => checkWatchBase(w.base, this.watchLoopback) === void 0)) return { ok: false, error: "invalid_request" };
+    const id = await pushSubscriptionId(endpoint);
+    if (watches.length === 0) {
+      run(this.sql, "DELETE FROM watches WHERE sub = ?", id);
+      run(this.sql, "DELETE FROM subs WHERE label = ? AND id = ?", watchLabel(id), id);
+      return { ok: true, id, expiresAt: 0 };
+    }
+    const registered = await this.register(watchLabel(id), endpoint, subject);
+    if (!registered.ok) return registered;
+    const checked = new Map(all(this.sql, "SELECT base, publication, log, checked FROM watches WHERE sub = ?", id).map((r) => [`${r.base} ${r.publication} ${r.log}`, r.checked]));
+    this.ctx.storage.transactionSync(() => {
+      run(this.sql, "DELETE FROM watches WHERE sub = ?", id);
+      for (const w of watches) {
+        const base = checkWatchBase(w.base, this.watchLoopback);
+        run(this.sql, "INSERT OR REPLACE INTO watches (sub, base, publication, log, page, etag, more, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, base, w.publication, w.log, w.page, w.etag ?? "", w.more === true ? 1 : 0, checked.get(`${base} ${w.publication} ${w.log}`) ?? nowSeconds());
+      }
+    });
+    if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + this.watchInterval * 1e3);
+    return registered;
+  }
+  /** One page of a watched log, or undefined when it is not there or could not be read. Never follows a redirect. */
+  async readPage(row, page2, etag) {
+    try {
+      const log = row.log === "control" ? row.log : fromHex(row.log);
+      const res = await fetch(`${row.base}${publicationPagePath(fromHex(row.publication), log, page2)}`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+        ...etag === "" ? {} : { headers: { "if-none-match": `"${etag}"` } }
+      });
+      if (res.status !== 200 || res.body === null) {
+        await res.body?.cancel();
+        return res.status === 304 ? "same" : void 0;
+      }
+      const parts = [];
+      let length = 0;
+      for (const reader = res.body.getReader(); ; ) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > PUBLICATION_PAGE_MAX_BYTES) {
+          await reader.cancel();
+          return void 0;
+        }
+        parts.push(value);
+      }
+      const bytes = new Uint8Array(length);
+      parts.reduce((at, p) => {
+        bytes.set(p, at);
+        return at + p.length;
+      }, 0);
+      const now = toBase64Url(await sha256(bytes));
+      return now === etag ? "same" : { etag: now, more: length > PUBLICATION_PAGE_MAX_BYTES / 2 };
+    } catch {
+      return void 0;
+    }
+  }
+  /** Where the log stands now, if it has grown since `row` was last seen. */
+  async grown(row) {
+    const at = await this.readPage(row, row.page, row.etag);
+    if (at === void 0) return void 0;
+    const current = at === "same" ? { page: row.page, etag: row.etag, more: row.more === 1 } : { page: row.page, ...at };
+    if (current.more) {
+      const next = await this.readPage(row, row.page + 1, "");
+      if (next !== void 0 && next !== "same") return { page: row.page + 1, ...next };
+    }
+    return at === "same" ? void 0 : current;
+  }
+  async alarm() {
+    const now = nowSeconds();
+    run(this.sql, "DELETE FROM subs WHERE expires_at <= ?", now);
+    run(this.sql, "DELETE FROM watches WHERE NOT EXISTS (SELECT 1 FROM subs WHERE subs.id = watches.sub AND subs.label = 'w:' || watches.sub)");
+    const rows = all(this.sql, "SELECT sub, base, publication, log, page, etag, more FROM watches ORDER BY checked LIMIT ?", WATCH_BATCH);
+    const seen = /* @__PURE__ */ new Map();
+    const wake = /* @__PURE__ */ new Set();
+    for (const r of rows) {
+      const key = [r.base, r.publication, r.log, r.page, r.etag, r.more].join(" ");
+      let found = seen.get(key);
+      if (found === void 0) seen.set(key, found = this.grown(r));
+      const next = await found;
+      run(this.sql, "UPDATE watches SET checked = ?, page = ?, etag = ?, more = ? WHERE sub = ? AND base = ? AND publication = ? AND log = ?", now, next?.page ?? r.page, next?.etag ?? r.etag, next?.more ?? r.more === 1 ? 1 : 0, r.sub, r.base, r.publication, r.log);
+      if (next !== void 0) wake.add(r.sub);
+    }
+    for (const sub of wake) await this.notify(watchLabel(sub));
+    const total = one(this.sql, "SELECT COUNT(*) AS n FROM watches")?.n ?? 0;
+    if (total > 0) await this.ctx.storage.setAlarm(Date.now() + Math.max(1, Math.floor(this.watchInterval / Math.ceil(total / WATCH_BATCH))) * 1e3);
+  }
   /** Something new arrived for `label` and no client is listening. Sends at most one empty push per registration per interval and per UTC day. */
   async notify(label) {
     const now = nowSeconds();
     const { minInterval, perDay } = pushPacing(this.env);
     const today = Math.floor(now / 86400);
     const rows = all(this.sql, "SELECT id, endpoint, expires_at, last_sent, day, day_count, failures FROM subs WHERE label = ?", label);
-    const due = rows.filter((r) => r.expires_at > now && now - r.last_sent >= minInterval && (r.day !== today || r.day_count < perDay));
+    let due = rows.filter((r) => r.expires_at > now && now - r.last_sent >= minInterval && (r.day !== today || r.day_count < perDay));
+    if (due.length === 0) return;
+    const guest = one(this.sql, "SELECT guest FROM guest_labels WHERE label = ?", label)?.guest;
+    if (guest !== void 0) due = due.slice(0, this.takeGuestPushes(guest, due.length, today, perDay));
     if (due.length === 0) return;
     for (const r of due) run(this.sql, "UPDATE subs SET last_sent = ?, day = ?, day_count = ? WHERE label = ? AND id = ?", now, today, r.day === today ? r.day_count + 1 : 1, label, r.id);
+    if (guest !== void 0 && !await this.guestLive(guest, now)) return;
     const { priv, pub } = await this.vapid();
     const subject = metaString(this.sql, "subject");
     if (subject === void 0) return;
@@ -2229,14 +2592,14 @@ var PushHub = class extends DurableObject2 {
   }
   async send(endpoint, priv, pub, subject, now) {
     try {
-      const head2 = part({ typ: "JWT", alg: "ES256" });
+      const head3 = part({ typ: "JWT", alg: "ES256" });
       const claims = part({ aud: new URL(endpoint).origin, exp: now + JWT_SECONDS, sub: subject });
-      const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, priv, utf84(`${head2}.${claims}`)));
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, priv, utf84(`${head3}.${claims}`)));
       const res = await fetch(endpoint, {
         method: "POST",
         redirect: "manual",
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-        headers: { Authorization: `vapid t=${head2}.${claims}.${toBase64Url(sig)}, k=${pub}`, TTL: String(PUSH_LIMITS.ttlSeconds), Urgency: "normal" }
+        headers: { Authorization: `vapid t=${head3}.${claims}.${toBase64Url(sig)}, k=${pub}`, TTL: String(PUSH_LIMITS.ttlSeconds), Urgency: "normal" }
       });
       await res.body?.cancel();
       if (res.status === 404 || res.status === 410) return "gone";
@@ -2414,10 +2777,13 @@ var UsageMeter = class extends DurableObject3 {
 // src/capabilities.ts
 var sponsorshipOn = /* @__PURE__ */ __name((env) => env.GUESTS !== void 0 && env.OM_SPONSORSHIP !== "0" && admissionHashes(env).length > 0, "sponsorshipOn");
 var devicesOn = /* @__PURE__ */ __name((env) => env.GUESTS !== void 0 && admissionHashes(env).length > 0, "devicesOn");
+var reviewOn = /* @__PURE__ */ __name((env) => env.OM_REVIEW === "1" && env.GUESTS !== void 0 && admissionHashes(env).length > 0, "reviewOn");
 var wakeOn = /* @__PURE__ */ __name((env) => env.OM_WAKE !== "0", "wakeOn");
 var blobsOn = /* @__PURE__ */ __name((env) => env.BLOBS !== void 0 && env.OM_BLOB_SPOOL !== "0" && admissionHashes(env).length > 0, "blobsOn");
+var poolOn = /* @__PURE__ */ __name((env) => blobsOn(env) && env.OM_STORE !== void 0, "poolOn");
 var recoveryOn = /* @__PURE__ */ __name((env) => env.RECOVERY !== void 0 && env.OM_RECOVERY_STORE !== "0" && admissionHashes(env).length > 0, "recoveryOn");
 var publicationsOn = /* @__PURE__ */ __name((env) => env.PUBLICATIONS !== void 0 && env.OM_PUBLICATIONS !== "0" && admissionHashes(env).length > 0, "publicationsOn");
+var roomsOn = /* @__PURE__ */ __name((env) => env.ROOMS !== void 0 && env.OM_ROOMS !== "0" && admissionHashes(env).length > 0, "roomsOn");
 var pushOn = /* @__PURE__ */ __name((env) => env.PUSH !== void 0 && env.OM_PUSH !== "0" && admissionHashes(env).length > 0, "pushOn");
 var admissionHashes = /* @__PURE__ */ __name((env) => (env.OM_ADMISSION ?? "").split(",").map((h) => h.trim().toLowerCase()).filter((h) => /^[0-9a-f]{64}$/.test(h)), "admissionHashes");
 var admissionConfigured = /* @__PURE__ */ __name((env) => (env.OM_ADMISSION ?? "").trim() !== "" || env.OM_ADMISSION_REQUIRED === "1", "admissionConfigured");
@@ -2436,7 +2802,7 @@ function capabilitiesDocument(env, recoveryScopeId) {
     provider_id: env.OM_PROVIDER_ID ?? "om-reference-home",
     provider_kinds: ["relay", "key_material", "discovery_relay", "intro_gate", ...blobsOn(env) ? ["blob"] : [], ...recoveryOn(env) ? ["recovery"] : [], ...media === void 0 ? [] : ["media"]],
     durability_class: "durable",
-    features: Object.values(FEATURES).filter((f) => (f !== FEATURES.relayWake && f !== FEATURES.relayPresence || wakeOn(env)) && (f !== FEATURES.admission && f !== FEATURES.relayRelease || admissionHashes(env).length > 0) && (f !== FEATURES.blobSpool || blobsOn(env)) && (f !== FEATURES.relayPush || pushOn(env)) && (f !== FEATURES.relayUsage || usageOn(env)) && (f !== FEATURES.recoveryStore || recoveryOn(env)) && (f !== FEATURES.mediaTurn || media !== void 0) && (f !== FEATURES.mediaSfu || sfuOn(env)) && (f !== FEATURES.sponsorship || sponsorshipOn(env)) && (f !== FEATURES.deviceAdmissions || devicesOn(env)) && (f !== FEATURES.publicationMirror || publicationsOn(env))).sort(),
+    features: Object.values(FEATURES).filter((f) => (f !== FEATURES.relayWake && f !== FEATURES.relayPresence || wakeOn(env)) && (f !== FEATURES.admission && f !== FEATURES.relayRelease || admissionHashes(env).length > 0) && (f !== FEATURES.blobSpool || blobsOn(env)) && (f !== FEATURES.pool || poolOn(env)) && (f !== FEATURES.relayPush || pushOn(env)) && (f !== FEATURES.relayWatch || pushOn(env)) && (f !== FEATURES.relayPushGuest || pushOn(env) && sponsorshipOn(env)) && (f !== FEATURES.relayUsage || usageOn(env)) && (f !== FEATURES.recoveryStore || recoveryOn(env)) && (f !== FEATURES.mediaTurn || media !== void 0) && (f !== FEATURES.mediaSfu || sfuOn(env)) && (f !== FEATURES.sponsorship || sponsorshipOn(env)) && (f !== FEATURES.deviceAdmissions || devicesOn(env)) && (f !== FEATURES.publicationMirror || publicationsOn(env)) && (f !== FEATURES.roomFanout || roomsOn(env)) && (f !== FEATURES.reviewLinks || reviewOn(env))).sort(),
     ...media === void 0 ? {} : { media },
     api_versions: ["1"],
     health: "healthy",
@@ -2452,9 +2818,10 @@ function capabilitiesDocument(env, recoveryScopeId) {
       max_deposit_capabilities: L.maxDepositCapabilities,
       max_descriptor_bytes: LIMITS.maxDescriptorBytes,
       max_ticket_uses: LIMITS.maxTicketUses,
-      ...sponsorshipOn(env) ? { max_guests: GUEST_LIMITS.maxGuests, max_passes_per_day: GUEST_LIMITS.passesPerDay, guest_grant_seconds: GUEST_LIMITS.grantSeconds, guest_max_queue_items: GUEST_LIMITS.maxQueueItems, guest_max_queue_bytes: GUEST_LIMITS.maxQueueBytes, guest_max_deposit_bytes: GUEST_LIMITS.maxDepositBytes, guest_resources: GUEST_LIMITS.resources } : {},
+      ...sponsorshipOn(env) ? { max_guests: GUEST_LIMITS.maxGuests, max_passes_per_day: GUEST_LIMITS.passesPerDay, guest_grant_seconds: GUEST_LIMITS.grantSeconds, guest_max_queue_items: GUEST_LIMITS.maxQueueItems, guest_max_queue_bytes: GUEST_LIMITS.maxQueueBytes, guest_max_deposit_bytes: GUEST_LIMITS.maxDepositBytes, guest_resources: GUEST_LIMITS.resources, ...pushOn(env) ? { guest_push_subscriptions: GUEST_LIMITS.pushSubscriptions } : {} } : {},
       ...devicesOn(env) ? { max_device_admissions: MAX_DEVICE_ADMISSIONS } : {},
-      ...blobsOn(env) ? { max_blob_spool_bytes: L.maxBlobSpoolBytes, max_blob_bytes: LIMITS.maxBlobBytes, max_blobs: L.maxBlobs, blob_default_retention_seconds: LIMITS.defaultRetentionSeconds } : {},
+      ...blobsOn(env) ? { max_blob_spool_bytes: blobLimitsOf(env).maxBlobSpoolBytes, max_blob_bytes: blobLimitsOf(env).maxBlobBytes, max_blobs: blobLimitsOf(env).maxBlobs, blob_default_retention_seconds: LIMITS.defaultRetentionSeconds } : {},
+      ...poolOn(env) ? { max_pool_bytes: POOL_LIMITS.maxPoolBytes, max_pool_object_bytes: POOL_LIMITS.maxObjectBytes, max_pool_objects: POOL_LIMITS.maxObjects } : {},
       ...recoveryOn(env) ? {
         max_recovery_record_bytes: L.maxRecoveryRecordBytes,
         max_recovery_records: L.maxRecoveryRecords,
@@ -2477,6 +2844,7 @@ function capabilitiesDocument(env, recoveryScopeId) {
         recovery_inbox_retention_seconds: L.recoveryInboxRetentionSeconds
       } : {},
       ...publicationsOn(env) ? { max_publications: LIMITS.maxPublications, max_publication_bytes: LIMITS.maxPublicationBytes, max_publication_page_bytes: PUBLICATION_PAGE_MAX_BYTES, publication_read_rate: { burst: LIMITS.publicationReadBurst, per_second: LIMITS.publicationReadRefillPerSecond } } : {},
+      ...roomsOn(env) ? { max_rooms: LIMITS.maxRooms, max_room_devices: LIMITS.maxRoomDevices, max_room_bytes: LIMITS.maxRoomBytes, max_room_items: LIMITS.maxRoomItems, room_retention_seconds: LIMITS.defaultRetentionSeconds, room_read_rate: { burst: LIMITS.roomReadBurst, refill_seconds: LIMITS.roomReadRefillSeconds } } : {},
       ...pushOn(env) ? { push_subscriptions_per_queue: PUSH_LIMITS.perQueue, push_subscriptions_per_home: PUSH_LIMITS.perHome, push_lifetime_seconds: PUSH_LIMITS.lifetimeSeconds, push_min_interval_seconds: pushPacing(env).minInterval, push_per_day: pushPacing(env).perDay } : {},
       ...wakeOn(env) ? { wake_sockets_per_queue: LIMITS.maxWakeSockets, wake_auth_seconds: WAKE_AUTH_SECONDS } : {}
     },
@@ -2589,6 +2957,79 @@ function bearer(request) {
 }
 __name(bearer, "bearer");
 
+// src/review-page.ts
+var STYLE = `
+:root{color-scheme:light dark}body{font:16px/1.4 system-ui,sans-serif;max-width:32rem;margin:0 auto;padding:1rem}
+label{display:block;margin:.75rem 0 .25rem}input,button{font:inherit;padding:.6rem;border-radius:.5rem;border:1px solid #888;box-sizing:border-box}
+input:not([type=checkbox]){width:100%}button{margin-top:.75rem;min-height:2.75rem}
+li{margin:.75rem 0;list-style:none}ul{padding:0}output{display:block;word-break:break-all;margin-top:.5rem}
+`;
+var SCRIPT = `
+const $ = (id) => document.getElementById(id);
+let secret = "";
+const say = (t) => { $("status").textContent = t; };
+const call = async (method, path, body) => {
+  const r = await fetch(path, { method, headers: { "om-admission": secret, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  if (!r.ok) throw new Error(r.status === 401 ? "That setup secret is not right" : "That did not work (" + r.status + ")");
+  return r.status === 204 ? null : r.json();
+};
+const b64 = (s) => btoa(s).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+const day = (t) => t === null ? "no expiry" : "until " + new Date(t * 1000).toLocaleDateString();
+async function list() {
+  const { links } = await call("GET", "/v1/review/links");
+  $("links").replaceChildren(...links.map((l) => {
+    const li = document.createElement("li");
+    li.textContent = (l.label || "Link") + ": " + l.state + ", " + l.live + " of " + l.limit + " accounts, " + day(l.expires_at) + " ";
+    if (l.state !== "revoked") {
+      const b = document.createElement("button");
+      b.textContent = "Revoke";
+      b.onclick = () => { if (confirm("Revoke this link and end its accounts?")) run(async () => { await call("DELETE", "/v1/review/links/" + l.id); await list(); }); };
+      li.append(b);
+    }
+    return li;
+  }));
+}
+const run = (f) => { say(""); f().catch((e) => say(e.message)); };
+$("unlock").onsubmit = (e) => { e.preventDefault(); secret = $("secret").value.trim(); run(async () => { await list(); $("unlock").hidden = true; $("main").hidden = false; }); };
+$("new").onsubmit = (e) => {
+  e.preventDefault();
+  run(async () => {
+    const days = Number($("days").value);
+    const { token } = await call("POST", "/v1/review/links", { label: $("label").value.trim(), limit: Number($("limit").value), expires_at: $("forever").checked ? null : Math.floor(Date.now() / 1000) + days * 86400 });
+    const link = $("app").value.trim().replace(/\\/+$/, "") + "/#test/" + token + "." + b64(location.origin);
+    $("made").textContent = link;
+    $("copy").hidden = false;
+    $("copy").onclick = () => navigator.clipboard.writeText(link).then(() => say("Copied"));
+    await list();
+  });
+};
+`;
+var escapeAttribute = /* @__PURE__ */ __name((s) => s.replace(/[&<>"]/g, (c) => `&#${String(c.charCodeAt(0))};`), "escapeAttribute");
+function reviewPage(app) {
+  const nonce = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Test links</title><style nonce="${nonce}">${STYLE}</style></head>
+<body><h1>Test links</h1>
+<form id="unlock"><label for="secret">Setup secret</label><input id="secret" type="password" autocomplete="off" required><button>Open</button></form>
+<div id="main" hidden>
+<form id="new"><label for="app">App address</label><input id="app" type="url" value="${escapeAttribute(app)}" required><label for="label">Who is it for</label><input id="label" maxlength="40">
+<label for="limit">Accounts at once</label><input id="limit" type="number" min="2" max="100" value="20" required>
+<label for="days">Days it works</label><input id="days" type="number" min="1" max="365" value="14" required>
+<label><input id="forever" type="checkbox"> No expiry (store review)</label><button>New link</button></form>
+<output id="made"></output><button id="copy" type="button" hidden>Copy link</button>
+<p>A link is shown only once</p><ul id="links"></ul></div>
+<p id="status" role="status"></p><script nonce="${nonce}">${SCRIPT}<\/script></body></html>`;
+  return new Response(html, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+    }
+  });
+}
+__name(reviewPage, "reviewPage");
+
 // src/usage-batch.ts
 var USAGE_BATCH_DEFAULT = 16;
 var USAGE_BATCH_MAX_AGE_SECONDS = 30;
@@ -2651,7 +3092,12 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
 CREATE TABLE IF NOT EXISTS blobs (id BLOB PRIMARY KEY, owner_hash TEXT NOT NULL, read_hash TEXT NOT NULL, len INTEGER NOT NULL, chunks INTEGER NOT NULL, digest BLOB NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chunks (id BLOB NOT NULL, idx INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (id, idx));
 CREATE TABLE IF NOT EXISTS ops (request_id TEXT PRIMARY KEY, fp TEXT NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS uploads (id BLOB PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pool (key TEXT PRIMARY KEY, len INTEGER NOT NULL, done INTEGER NOT NULL);
 `;
+var UPLOAD_GRACE_SECONDS = 3600;
+var objectKey = /* @__PURE__ */ __name((id) => `spool/${toHex(id)}`, "objectKey");
+var poolKey = /* @__PURE__ */ __name((n) => `pool/${n.pool}/${n.kind}/${n.id}`, "poolKey");
 var BlobSpool = class extends DurableObject4 {
   static {
     __name(this, "BlobSpool");
@@ -2684,13 +3130,20 @@ var BlobSpool = class extends DurableObject4 {
     const r = one(this.sql, "SELECT COUNT(*) AS n, SUM(len) AS b FROM blobs");
     return { count: r?.n ?? 0, bytes: r?.b ?? 0 };
   }
-  purge(now) {
+  async purge(now) {
+    const gone = all(this.sql, "SELECT id FROM blobs WHERE chunks = 0 AND expires_at + ? < ?", LIMITS.skewSeconds, now).concat(all(this.sql, "SELECT id FROM uploads WHERE at + ? < ?", UPLOAD_GRACE_SECONDS, now));
     run(this.sql, "DELETE FROM chunks WHERE id IN (SELECT id FROM blobs WHERE expires_at + ? < ?)", LIMITS.skewSeconds, now);
     run(this.sql, "DELETE FROM blobs WHERE expires_at + ? < ?", LIMITS.skewSeconds, now);
     run(this.sql, "DELETE FROM ops WHERE expires_at < ?", now);
+    run(this.sql, "DELETE FROM uploads WHERE at + ? < ?", UPLOAD_GRACE_SECONDS, now);
+    await this.forget(gone.map((g) => new Uint8Array(g.id)));
+  }
+  /** Removes objects from the owner's bucket. A bucket the owner unbound keeps them; nothing here can reach it. */
+  async forget(ids) {
+    for (let i = 0; i < ids.length; i += 1e3) await this.env.OM_STORE?.delete(ids.slice(i, i + 1e3).map(objectKey));
   }
   async schedule() {
-    const t = one(this.sql, "SELECT MIN(expires_at) + ? AS t FROM blobs", LIMITS.skewSeconds)?.t;
+    const t = one(this.sql, "SELECT MIN(expires_at) + ? AS t FROM (SELECT expires_at FROM blobs UNION ALL SELECT at + ? AS expires_at FROM uploads)", LIMITS.skewSeconds, UPLOAD_GRACE_SECONDS)?.t;
     if (t === null || t === void 0) {
       await this.ctx.storage.deleteAlarm();
       return;
@@ -2698,12 +3151,19 @@ var BlobSpool = class extends DurableObject4 {
     await this.store.setAlarm(Math.max(Date.now() + 1e3, t * 1e3 + 1e3));
   }
   async alarm() {
-    this.purge(nowSeconds());
+    await this.purge(nowSeconds());
     await this.schedule();
   }
-  drop(id) {
+  async drop(row) {
+    const id = new Uint8Array(row.id);
     run(this.sql, "DELETE FROM chunks WHERE id = ?", id);
     run(this.sql, "DELETE FROM blobs WHERE id = ?", id);
+    if (row.chunks === 0) await this.forget([id]);
+  }
+  room(len) {
+    const u = this.usage();
+    const max = blobLimitsOf(this.env);
+    if (u.count >= max.maxBlobs || u.bytes + len > max.maxBlobSpoolBytes) throw new HomeError("quota", { detail: quotaDetail(4, this.hard) });
   }
   async putResponse(row) {
     return encodeBlobPutResponse({ readCap: await this.readCapFor(new Uint8Array(row.id), row.owner_hash), digest: new Uint8Array(row.digest), expiresAt: row.expires_at });
@@ -2716,7 +3176,7 @@ var BlobSpool = class extends DurableObject4 {
   put(req, expected) {
     return reply(async () => {
       const len = req.ciphertext.length;
-      if (len > LIMITS.maxBlobBytes) throw new HomeError("payload_too_large");
+      if (len > blobLimitsOf(this.env).maxBlobBytes) throw new HomeError("payload_too_large");
       let ttl = LIMITS.defaultRetentionSeconds;
       if (req.retentionSeconds !== void 0) {
         if (req.retentionSeconds < 1 || req.retentionSeconds > LIMITS.maxRetentionSeconds) throw new HomeError("invalid_request", { hint: "retention outside this Home's bound" });
@@ -2729,7 +3189,7 @@ var BlobSpool = class extends DurableObject4 {
       const seen = one(this.sql, "SELECT fp FROM ops WHERE request_id = ?", rid);
       if (seen && seen.fp !== fp) throw new HomeError("invalid_request", { hint: "request_id reused with different operation" });
       const now = nowSeconds();
-      this.purge(now);
+      await this.purge(now);
       const existing = one(this.sql, "SELECT * FROM blobs WHERE id = ?", id);
       if (existing) {
         if (existing.owner_hash === ownerHash && equalBytes(new Uint8Array(existing.digest), expected)) return this.putResponse(existing);
@@ -2737,14 +3197,26 @@ var BlobSpool = class extends DurableObject4 {
       }
       const got = await blobCiphertextDigest(req.ciphertext);
       if (!equalBytes(got, expected)) throw new HomeError("invalid_request", { hint: "ciphertext digest mismatch" });
-      const u = this.usage();
-      if (u.count >= limitsOf(this.env).maxBlobs || u.bytes + len > limitsOf(this.env).maxBlobSpoolBytes) throw new HomeError("quota", { detail: quotaDetail(4, this.hard) });
+      this.room(len);
+      const bucket = this.env.OM_STORE;
+      if (bucket) {
+        run(this.sql, "INSERT OR REPLACE INTO uploads (id, at) VALUES (?, ?)", id, now);
+        await this.schedule();
+        await bucket.put(objectKey(id), req.ciphertext);
+        const raced = one(this.sql, "SELECT * FROM blobs WHERE id = ?", id);
+        if (raced) {
+          if (raced.owner_hash === ownerHash && equalBytes(new Uint8Array(raced.digest), expected)) return this.putResponse(raced);
+          throw new HomeError("invalid_request", { hint: "locator in use" });
+        }
+        this.room(len);
+      }
       const readCap = await this.readCapFor(id, ownerHash);
-      const row = { id, owner_hash: ownerHash, read_hash: await capHash(readCap), len, chunks: Math.ceil(len / CHUNK), digest: got, expires_at: now + ttl };
+      const row = { id, owner_hash: ownerHash, read_hash: await capHash(readCap), len, chunks: bucket ? 0 : Math.ceil(len / CHUNK), digest: got, expires_at: now + ttl };
       this.ctx.storage.transactionSync(() => {
         run(this.sql, "INSERT INTO blobs (id, owner_hash, read_hash, len, chunks, digest, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)", row.id, row.owner_hash, row.read_hash, row.len, row.chunks, row.digest, row.expires_at);
         for (let i = 0; i < row.chunks; i++) run(this.sql, "INSERT INTO chunks (id, idx, bytes) VALUES (?, ?, ?)", id, i, req.ciphertext.slice(i * CHUNK, (i + 1) * CHUNK));
         run(this.sql, "INSERT OR REPLACE INTO ops (request_id, fp, expires_at) VALUES (?, ?, ?)", rid, fp, now + LIMITS.idempotencySeconds);
+        run(this.sql, "DELETE FROM uploads WHERE id = ?", id);
         run(this.sql, "DELETE FROM ops WHERE rowid <= (SELECT MAX(rowid) FROM ops) - ?", LIMITS.maxReplayRows);
       });
       await this.schedule();
@@ -2753,7 +3225,7 @@ var BlobSpool = class extends DurableObject4 {
   }
   /** The row a presented capability opens, and which kind it is. A wrong capability and an absent locator answer alike (`not_found`): no existence oracle. */
   async open(locator, cap) {
-    this.purge(nowSeconds());
+    await this.purge(nowSeconds());
     const row = one(this.sql, "SELECT * FROM blobs WHERE id = ?", locator);
     const h = await capHash(cap);
     if (!row || !equalBytes(cap.slice(0, 16), locator)) throw new HomeError("not_found");
@@ -2766,10 +3238,9 @@ var BlobSpool = class extends DurableObject4 {
     return reply(async () => {
       const { row } = await this.open(locator, cap);
       if (nowSeconds() > row.expires_at) throw new HomeError("expired");
-      const parts = all(this.sql, "SELECT bytes FROM chunks WHERE id = ? ORDER BY idx", locator).map((c) => new Uint8Array(c.bytes));
-      const bytes = concat(...parts);
+      const bytes = row.chunks === 0 ? new Uint8Array(await (await this.env.OM_STORE?.get(objectKey(locator)))?.arrayBuffer() ?? new ArrayBuffer(0)) : concat(...all(this.sql, "SELECT bytes FROM chunks WHERE id = ? ORDER BY idx", locator).map((c) => new Uint8Array(c.bytes)));
       if (bytes.length !== row.len || !equalBytes(await blobCiphertextDigest(bytes), new Uint8Array(row.digest))) {
-        this.drop(locator);
+        await this.drop(row);
         await this.schedule();
         throw new HomeError("not_found");
       }
@@ -2787,10 +3258,65 @@ var BlobSpool = class extends DurableObject4 {
         throw e;
       }
       if (!opened.owner) throw new HomeError("unauthorized");
-      this.drop(locator);
+      await this.drop(opened.row);
       await this.schedule();
       return new Uint8Array(0);
     });
+  }
+  // --------------------------------------------------------------------------------------------- the storage pool (om.pool.v1)
+  // Kept objects: no expiry, no capability of their own (the Worker admits the owner or one of their devices). The bytes are sealed
+  // by the device; this object sees names, lengths and times.
+  bucket() {
+    const b = this.env.OM_STORE;
+    if (!b) throw new HomeError("not_found");
+    return b;
+  }
+  /** Stores or replaces one object. The space is counted before the bytes go out, so requests that run meanwhile cannot pass the cap. */
+  poolPut(name, bytes) {
+    return reply(async () => {
+      const bucket = this.bucket();
+      if (bytes.length === 0) throw new HomeError("invalid_request");
+      if (bytes.length > POOL_LIMITS.maxObjectBytes) throw new HomeError("payload_too_large");
+      const key = poolKey(name);
+      const old = one(this.sql, "SELECT len, done FROM pool WHERE key = ?", key);
+      const used = one(this.sql, "SELECT COUNT(*) AS n, SUM(len) AS b FROM pool");
+      const held2 = Math.max(old?.len ?? 0, bytes.length);
+      if (!old && (used?.n ?? 0) >= POOL_LIMITS.maxObjects || (used?.b ?? 0) - (old?.len ?? 0) + held2 > POOL_LIMITS.maxPoolBytes) throw new HomeError("quota", { detail: quotaDetail(4, this.hard) });
+      run(this.sql, "INSERT OR REPLACE INTO pool (key, len, done) VALUES (?, ?, ?)", key, held2, old?.done ?? 0);
+      await bucket.put(key, bytes);
+      run(this.sql, "UPDATE pool SET len = ?, done = 1 WHERE key = ?", bytes.length, key);
+      return new Uint8Array(0);
+    });
+  }
+  poolGet(name) {
+    return reply(async () => {
+      const got = await this.bucket().get(poolKey(name));
+      if (!got) throw new HomeError("not_found");
+      return new Uint8Array(await got.arrayBuffer());
+    });
+  }
+  /** Idempotent. The row goes only once the object is gone, so a failed delete is still counted and can be tried again. */
+  poolRemove(name) {
+    return reply(async () => {
+      const key = poolKey(name);
+      await this.bucket().delete(key);
+      run(this.sql, "DELETE FROM pool WHERE key = ?", key);
+      return new Uint8Array(0);
+    });
+  }
+  /** JSON: the pools held here, or the objects of one kind in one pool. A device that lost everything finds its lists this way. */
+  poolList(of) {
+    return reply(() => Promise.resolve(this.listed(of)));
+  }
+  listed(of) {
+    this.bucket();
+    if (!of) {
+      const rows2 = all(this.sql, "SELECT DISTINCT substr(key, 6, 64) AS p FROM pool WHERE done = 1 ORDER BY p");
+      return utf82(JSON.stringify({ pools: rows2.map((r) => r.p) }));
+    }
+    const prefix = `pool/${of.pool}/${of.kind}/`;
+    const rows = all(this.sql, "SELECT key, len FROM pool WHERE done = 1 AND key >= ? AND key < ? ORDER BY key", prefix, `${prefix.slice(0, -1)}0`);
+    return utf82(JSON.stringify({ objects: rows.map((r) => ({ id: r.key.slice(prefix.length), size: r.len })) }));
   }
 };
 
@@ -2807,6 +3333,10 @@ var attempt = /* @__PURE__ */ __name((f) => {
 }, "attempt");
 var TELL_BATCH = 200;
 var ENDED_DEVICE_SECONDS = 2 * GUEST_LIMITS.closureFloorSeconds;
+var testerSeconds = /* @__PURE__ */ __name((env) => {
+  const d = Number(env.OM_REVIEW_ACCOUNT_DAYS);
+  return (Number.isInteger(d) && d >= 1 && d <= 30 ? d : TESTER_LIMITS.accountDays) * DAY2;
+}, "testerSeconds");
 var hex2 = /* @__PURE__ */ __name((n) => {
   const b = new Uint8Array(n);
   crypto.getRandomValues(b);
@@ -2829,12 +3359,17 @@ var GuestRegistry = class extends DurableObject5 {
     this.sql.exec("CREATE TABLE IF NOT EXISTS endings (guest_id TEXT PRIMARY KEY, ended_at INTEGER NOT NULL, moved INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS devices (adm TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, admitted_at INTEGER NOT NULL, removed_at INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS pass_makers (hash TEXT PRIMARY KEY, device_id TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS unapproved_passes (hash TEXT PRIMARY KEY)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS unapproved (guest_id TEXT PRIMARY KEY, keep_by INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS review_links (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, max_live INTEGER NOT NULL, revoked_at INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS testers (id TEXT PRIMARY KEY, adm TEXT NOT NULL UNIQUE, link_id TEXT NOT NULL, made_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, ended_at INTEGER)");
     if (one(this.sql, "SELECT 1 AS x FROM endings WHERE told = 1") !== void 0) void this.store.setAlarm(Date.now() + 1e3);
   }
   /** Owner, or one of the owner's devices (`maker`): one new single-use pass. Only its hash is kept. */
-  mint(passHash, expiresAt, now, maker = "") {
+  mint(passHash, expiresAt, now, maker = "", unapproved = false) {
     return attempt(() => {
       this.mintNow(passHash, expiresAt, now);
+      if (unapproved) run(this.sql, "INSERT OR IGNORE INTO unapproved_passes (hash) VALUES (?)", passHash);
       if (maker !== "") run(this.sql, "INSERT OR IGNORE INTO pass_makers (hash, device_id) VALUES (?, ?)", passHash, maker);
       return null;
     });
@@ -2842,6 +3377,7 @@ var GuestRegistry = class extends DurableObject5 {
   mintNow(passHash, expiresAt, now) {
     this.sql.exec("DELETE FROM passes WHERE expires_at + ? < ? AND adm IS NULL", DAY2, now);
     run(this.sql, "DELETE FROM pass_makers WHERE hash NOT IN (SELECT hash FROM passes WHERE adm IS NULL)");
+    run(this.sql, "DELETE FROM unapproved_passes WHERE hash NOT IN (SELECT hash FROM passes WHERE adm IS NULL)");
     const open4 = one(this.sql, "SELECT COUNT(*) AS n FROM passes WHERE adm IS NULL AND expires_at >= ?", now)?.n ?? 0;
     if (open4 >= GUEST_LIMITS.maxOpenPasses) throw new HomeError("quota");
     if (expiresAt <= now) throw new HomeError("expired");
@@ -2866,18 +3402,56 @@ var GuestRegistry = class extends DurableObject5 {
     if (pass.expires_at < now) throw new HomeError("expired");
     const day = Math.floor(now / DAY2);
     const today = one(this.sql, "SELECT redeemed FROM days WHERE day = ?", day)?.redeemed ?? 0;
-    const live = one(this.sql, "SELECT COUNT(*) AS n FROM guests WHERE removed_at IS NULL AND expires_at >= ?", now)?.n ?? 0;
+    const live = one(this.sql, "SELECT COUNT(*) AS n FROM guests WHERE removed_at IS NULL AND expires_at >= ? AND id NOT IN (SELECT guest_id FROM unapproved WHERE keep_by < ?)", now, now)?.n ?? 0;
     if (today >= GUEST_LIMITS.passesPerDay || live >= GUEST_LIMITS.maxGuests) throw new HomeError("quota");
     const id = hex2(16);
     const expiresAt = now + GUEST_LIMITS.grantSeconds;
     run(this.sql, "INSERT INTO guests (id, adm, redeemed_at, expires_at) VALUES (?, ?, ?, ?)", id, admHash, now, expiresAt);
     run(this.sql, "UPDATE passes SET adm = ?, guest_id = ? WHERE hash = ?", admHash, id, passHash);
+    if (one(this.sql, "SELECT 1 AS x FROM unapproved_passes WHERE hash = ?", passHash) !== void 0) run(this.sql, "INSERT INTO unapproved (guest_id, keep_by) VALUES (?, ?)", id, now + GUEST_LIMITS.unapprovedSeconds);
     run(this.sql, "INSERT INTO days (day, redeemed) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET redeemed = redeemed + 1", day);
     run(this.sql, "DELETE FROM days WHERE day < ?", day - 2);
     return { guest_id: id, expires_at: expiresAt };
   }
   list(now) {
-    return all(this.sql, "SELECT id, redeemed_at, expires_at, removed_at FROM guests ORDER BY redeemed_at DESC LIMIT 64").map((g) => ({ guest_id: g.id, redeemed_at: g.redeemed_at, expires_at: g.expires_at, state: g.removed_at !== null ? "removed" : g.expires_at < now ? "expired" : "live" }));
+    return all(this.sql, "SELECT id, redeemed_at, expires_at, removed_at FROM guests ORDER BY redeemed_at DESC LIMIT 64").map((g) => ({ guest_id: g.id, redeemed_at: g.redeemed_at, expires_at: g.expires_at, state: g.removed_at !== null ? "removed" : g.expires_at < now || this.lapsed(g.id, now) ? "expired" : "live" }));
+  }
+  lapsed(guestId, now) {
+    return one(this.sql, "SELECT 1 AS x FROM unapproved WHERE guest_id = ? AND keep_by < ?", guestId, now) !== void 0;
+  }
+  /**
+   * The owner let the person behind this place into a group (`keep`), or turned their request down (ADR-0453). Turning down only ends
+   * a place nobody has approved yet, and closes nothing: the person is not told, and someone else's yes later still brings it back.
+   */
+  async settle(guestId, keep, now) {
+    if (keep) {
+      run(this.sql, "DELETE FROM unapproved WHERE guest_id = ?", guestId);
+      return;
+    }
+    run(this.sql, "UPDATE unapproved SET keep_by = MIN(keep_by, ?) WHERE guest_id = ?", now - 1, guestId);
+    if (this.lapsed(guestId, now)) await this.dropPush(guestId);
+  }
+  /** The live guest this admission secret's hash belongs to: it may register push for its own mailboxes until `expires_at`. */
+  guestOf(admHash, now) {
+    const id = one(this.sql, "SELECT id FROM guests WHERE adm = ?", admHash)?.id;
+    const until = id === void 0 ? 0 : this.liveUntil(id, now);
+    return id === void 0 || until === 0 ? false : { guest_id: id, expires_at: until };
+  }
+  /** When this guest's place ends, or 0 if it is not live now (removed, left, run out, turned down or unapproved too long). */
+  liveUntil(guestId, now) {
+    const g = one(this.sql, "SELECT expires_at, removed_at FROM guests WHERE id = ?", guestId);
+    return g === void 0 || g.removed_at !== null || g.expires_at <= now || this.lapsed(guestId, now) ? 0 : g.expires_at;
+  }
+  /**
+   * A guest's push registrations end with its place, not with the 30-day floor its mailboxes keep. A failure holds nothing up: the hub asks
+   * whether the place is live before each send, and no registration outlasts the grant.
+   */
+  async dropPush(guestId) {
+    const { PUSH } = this.env;
+    try {
+      if (PUSH !== void 0) await PUSH.get(PUSH.idFromName("hub")).dropGuest(guestId);
+    } catch {
+    }
   }
   /** The owner removes a guest. Nothing the guest already holds is closed: deposits and drains continue for the 30-day floor (R-266). */
   async remove(guestId, now) {
@@ -2907,7 +3481,7 @@ var GuestRegistry = class extends DurableObject5 {
    * moved. Grants that ran out are noticed here too. What cannot be reached now is tried again by the alarm, so the floor never depends on one call.
    */
   async tell(now) {
-    for (const g of all(this.sql, "SELECT id, expires_at FROM guests WHERE expires_at <= ? AND id NOT IN (SELECT guest_id FROM endings)", now)) this.ended(g.id, g.expires_at, false);
+    for (const g of all(this.sql, "SELECT id, expires_at FROM (SELECT id, expires_at FROM guests UNION ALL SELECT id, expires_at FROM testers) WHERE expires_at <= ? AND id NOT IN (SELECT guest_id FROM endings)", now)) this.ended(g.id, g.expires_at, false);
     let failed = false;
     for (const e of all(this.sql, "SELECT guest_id, ended_at, moved FROM endings WHERE told < 2 LIMIT 16")) {
       try {
@@ -2920,7 +3494,10 @@ var GuestRegistry = class extends DurableObject5 {
             failed = true;
             continue;
           }
-        } else for (const r of all(this.sql, "SELECT key FROM resources WHERE guest_id = ?", e.guest_id)) await this.tellOne(r.key, e);
+        } else {
+          await this.dropPush(e.guest_id);
+          for (const r of all(this.sql, "SELECT key FROM resources WHERE guest_id = ?", e.guest_id)) await this.tellOne(r.key, e);
+        }
         run(this.sql, "UPDATE endings SET told = 2 WHERE guest_id = ? AND ended_at = ? AND moved = ?", e.guest_id, e.ended_at, e.moved);
       } catch {
         failed = true;
@@ -2939,7 +3516,7 @@ var GuestRegistry = class extends DurableObject5 {
   /** The next moment something has to be told: a grant running out, or a retry of something that could not be reached. */
   async schedule(now, retry) {
     const waiting = one(this.sql, "SELECT 1 AS x FROM endings WHERE told < 2") !== void 0;
-    const next = one(this.sql, "SELECT MIN(expires_at) AS t FROM guests WHERE expires_at > ? AND id NOT IN (SELECT guest_id FROM endings)", now)?.t ?? void 0;
+    const next = one(this.sql, "SELECT MIN(expires_at) AS t FROM (SELECT id, expires_at FROM guests UNION ALL SELECT id, expires_at FROM testers) WHERE expires_at > ? AND id NOT IN (SELECT guest_id FROM endings)", now)?.t ?? void 0;
     const due = retry || waiting ? now + 60 : next;
     if (due === void 0) {
       await this.ctx.storage.deleteAlarm();
@@ -2986,25 +3563,101 @@ var GuestRegistry = class extends DurableObject5 {
   deviceOf(admHash) {
     return one(this.sql, "SELECT id FROM devices WHERE adm = ? AND removed_at IS NULL", admHash)?.id ?? false;
   }
-  /** May this admission secret create this resource, as one of the owner's devices (the owner's ordinary limits) or, where `guests`, as a guest? */
-  admit(admHash, key, now, guests2 = true) {
+  // ------------------------------------------------------------------------------------------------ review links and testers (ADR-0461)
+  /** The owner makes a link. Only the hash of its token is kept. */
+  makeLink(tokenHash, label, expiresAt, limit, now) {
+    return attempt(() => {
+      if (expiresAt !== null && expiresAt <= now) throw new HomeError("expired");
+      run(this.sql, "DELETE FROM review_links WHERE COALESCE(revoked_at, expires_at) < ? AND id NOT IN (SELECT link_id FROM testers)", now - GUEST_LIMITS.closureFloorSeconds);
+      if ((one(this.sql, "SELECT COUNT(*) AS n FROM review_links WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", now)?.n ?? 0) >= TESTER_LIMITS.maxLinks) throw new HomeError("quota");
+      const id = hex2(16);
+      run(this.sql, "INSERT INTO review_links (id, hash, label, created_at, expires_at, max_live) VALUES (?, ?, ?, ?, ?, ?)", id, tokenHash, label, now, expiresAt, limit);
+      return { id };
+    });
+  }
+  links(now) {
+    return all(
+      this.sql,
+      "SELECT l.id, l.label, l.created_at, l.expires_at, l.max_live, l.revoked_at, (SELECT COUNT(*) FROM testers t WHERE t.link_id = l.id AND t.ended_at IS NULL AND t.expires_at > ?) AS live FROM review_links l ORDER BY l.created_at DESC LIMIT 64",
+      now
+    ).map((l) => ({ id: l.id, label: l.label, created_at: l.created_at, expires_at: l.expires_at, limit: l.max_live, live: l.live, state: l.revoked_at !== null ? "revoked" : l.expires_at !== null && l.expires_at <= now ? "expired" : "live" }));
+  }
+  /**
+   * Revoking a link: no new accounts, and every account it made ends at once (creates nothing more). Their mailboxes close after the
+   * same 30-day floor as a guest's (R-266): the floor is not skipped for testers.
+   */
+  async revokeLink(id, now) {
+    run(this.sql, "UPDATE review_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", now, id);
+    for (const t of all(this.sql, "SELECT id FROM testers WHERE link_id = ? AND ended_at IS NULL", id)) this.endTester(t.id, now);
+    await this.tell(now);
+  }
+  endTester(id, now) {
+    run(this.sql, "UPDATE testers SET ended_at = ? WHERE id = ? AND ended_at IS NULL", now, id);
+    this.ended(id, now, false);
+  }
+  /** One tester account from a link's token. A repeat with the same hash answers the same account; at the link's limit the oldest ends. */
+  async redeemReview(tokenHash, admHash, now) {
+    const out = attempt(() => this.redeemReviewNow(tokenHash, admHash, now));
+    if (out.ok) await this.tell(now);
+    return out;
+  }
+  redeemReviewNow(tokenHash, admHash, now) {
+    const link = one(this.sql, "SELECT id, expires_at, max_live, revoked_at FROM review_links WHERE hash = ?", tokenHash);
+    if (link === void 0) throw new HomeError("unauthorized");
+    if (link.revoked_at !== null) throw new HomeError("revoked");
+    if (link.expires_at !== null && link.expires_at <= now) throw new HomeError("expired");
+    const known = one(this.sql, "SELECT id, link_id, expires_at, ended_at FROM testers WHERE adm = ?", admHash);
+    if (known !== void 0) {
+      if (known.link_id !== link.id || known.ended_at !== null || known.expires_at <= now) throw new HomeError("revoked");
+      return { tester_id: known.id, expires_at: known.expires_at };
+    }
+    run(this.sql, "DELETE FROM resources WHERE guest_id IN (SELECT id FROM testers WHERE COALESCE(ended_at, expires_at) < ?)", now - ENDED_DEVICE_SECONDS);
+    run(this.sql, "DELETE FROM endings WHERE told = 2 AND guest_id IN (SELECT id FROM testers WHERE COALESCE(ended_at, expires_at) < ?)", now - ENDED_DEVICE_SECONDS);
+    run(this.sql, "DELETE FROM testers WHERE COALESCE(ended_at, expires_at) < ? AND id NOT IN (SELECT guest_id FROM endings)", now - ENDED_DEVICE_SECONDS);
+    const live = all(this.sql, "SELECT id FROM testers WHERE link_id = ? AND ended_at IS NULL AND expires_at > ? ORDER BY made_at, rowid", link.id, now);
+    for (const t of live.slice(0, Math.max(0, live.length - link.max_live + 1))) this.endTester(t.id, now);
+    const id = hex2(16);
+    const own = now + testerSeconds(this.env);
+    const expiresAt = link.expires_at === null ? own : Math.min(own, link.expires_at);
+    run(this.sql, "INSERT INTO testers (id, adm, link_id, made_at, expires_at) VALUES (?, ?, ?, ?, ?)", id, admHash, link.id, now, expiresAt);
+    return { tester_id: id, expires_at: expiresAt };
+  }
+  /** The id of the live tester account this secret's hash belongs to. */
+  testerOf(admHash, now) {
+    return one(this.sql, "SELECT id FROM testers WHERE adm = ? AND ended_at IS NULL AND expires_at > ?", admHash, now)?.id ?? false;
+  }
+  /** What a tester account is told about itself, so the app can say it ended. Undefined: not a tester's secret. */
+  testerState(admHash, now) {
+    const t = one(this.sql, "SELECT expires_at, ended_at FROM testers WHERE adm = ?", admHash);
+    return t === void 0 ? void 0 : { state: t.ended_at === null && t.expires_at > now ? "live" : "ended", expires_at: t.expires_at };
+  }
+  /**
+   * May this admission secret create this resource, as one of the owner's devices (the owner's ordinary limits), as a tester where
+   * `testers` (a guest's small limits), or where `guests`, as a guest?
+   */
+  admit(admHash, key, now, guests2 = true, testers = false) {
     const device = this.deviceOf(admHash);
     if (device !== false) {
       run(this.sql, "INSERT OR IGNORE INTO resources (guest_id, key) VALUES (?, ?)", device, key);
       return { id: device, guest: false };
     }
+    const tester = testers ? this.testerOf(admHash, now) : false;
+    if (tester !== false) return this.count(tester, key, TESTER_LIMITS.resources) ? { id: tester, guest: true } : false;
     const id = guests2 ? this.admitGuest(admHash, key, now) : false;
     return id === false ? false : { id, guest: true };
   }
   /** Answers the guest's id if it may. A new resource counts against the guest's budget; the same one again is free. */
   admitGuest(admHash, key, now) {
     const g = one(this.sql, "SELECT id, expires_at, removed_at FROM guests WHERE adm = ?", admHash);
-    if (g === void 0 || g.removed_at !== null || g.expires_at < now) return false;
-    if (one(this.sql, "SELECT 1 AS x FROM resources WHERE guest_id = ? AND key = ?", g.id, key) !== void 0) return g.id;
-    const n = one(this.sql, "SELECT COUNT(*) AS n FROM resources WHERE guest_id = ?", g.id)?.n ?? 0;
-    if (n >= GUEST_LIMITS.resources) return false;
-    run(this.sql, "INSERT INTO resources (guest_id, key) VALUES (?, ?)", g.id, key);
-    return g.id;
+    if (g === void 0 || g.removed_at !== null || g.expires_at < now || this.lapsed(g.id, now)) return false;
+    return this.count(g.id, key, GUEST_LIMITS.resources) ? g.id : false;
+  }
+  /** Counts a new resource against a budget; the same one again is free. */
+  count(id, key, budget) {
+    if (one(this.sql, "SELECT 1 AS x FROM resources WHERE guest_id = ? AND key = ?", id, key) !== void 0) return true;
+    if ((one(this.sql, "SELECT COUNT(*) AS n FROM resources WHERE guest_id = ?", id)?.n ?? 0) >= budget) return false;
+    run(this.sql, "INSERT INTO resources (guest_id, key) VALUES (?, ?)", id, key);
+    return true;
   }
 };
 
@@ -3770,6 +4423,11 @@ var MailboxQueue = class extends DurableObject9 {
       return out;
     });
   }
+  /** Which guest made this queue, told to a holder of one of its deposit capabilities (ADR-0453); "" when no guest did. */
+  async guestMaker(cap) {
+    const hash = await capHash(cap);
+    return this.guest && one(this.sql, "SELECT 1 AS x FROM dcaps WHERE hash = ?", hash) !== void 0 ? metaString(this.sql, "maker") ?? "" : "";
+  }
   // ---------------------------------------------------------------------------------------------------- deposit
   /** `quiet`: an open app still hears of it, but nobody is woken for it (ADR-0387). */
   deposit(req, quiet = false) {
@@ -4144,7 +4802,10 @@ import { DurableObject as DurableObject10 } from "cloudflare:workers";
 var SCHEMA7 = `
 CREATE TABLE IF NOT EXISTS publications (id BLOB PRIMARY KEY, owner_hash TEXT NOT NULL, len INTEGER NOT NULL, deleted INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pages (id BLOB NOT NULL, log TEXT NOT NULL, page INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (id, log, page));
+CREATE TABLE IF NOT EXISTS log_claims (id BLOB NOT NULL, log TEXT NOT NULL, owner_hash TEXT NOT NULL, PRIMARY KEY (id, log));
+CREATE TABLE IF NOT EXISTS followers (id BLOB NOT NULL, follower BLOB NOT NULL, sealed BLOB NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY (id, follower));
 `;
+var FOLLOWER_SECONDS = 45 * 24 * 3600;
 var startsWith = /* @__PURE__ */ __name((long, short) => long.length >= short.length && equalBytes(long.subarray(0, short.length), short), "startsWith");
 var PublicationMirror = class extends DurableObject10 {
   static {
@@ -4158,6 +4819,7 @@ var PublicationMirror = class extends DurableObject10 {
     this.sql = metered(ctx, env).sql;
     this.sql.exec(SCHEMA7);
   }
+  writes = /* @__PURE__ */ new Map();
   publication(id) {
     return one(this.sql, "SELECT owner_hash, len, deleted FROM publications WHERE id = ?", id);
   }
@@ -4174,7 +4836,8 @@ var PublicationMirror = class extends DurableObject10 {
       const owner = await capHash(cap);
       const pub = this.publication(id);
       if (pub?.deleted === 1) throw new HomeError("revoked");
-      if (pub !== void 0 && pub.owner_hash !== owner) throw new HomeError("unauthorized");
+      const claim = this.logClaim(id, log) ?? (this.page(id, log, 0) === void 0 ? void 0 : pub?.owner_hash);
+      if (claim !== void 0 ? claim !== owner : log === "control" && pub !== void 0 && pub.owner_hash !== owner) throw new HomeError("unauthorized");
       const stored = this.page(id, log, page2);
       if (stored !== void 0 && startsWith(stored, bytes)) return sha256(stored);
       const last = one(this.sql, "SELECT MAX(page) AS p FROM pages WHERE id = ? AND log = ?", id, log)?.p ?? -1;
@@ -4185,9 +4848,13 @@ var PublicationMirror = class extends DurableObject10 {
       this.ctx.storage.transactionSync(() => {
         run(this.sql, "INSERT INTO publications (id, owner_hash, len, deleted) VALUES (?, ?, ?, 0) ON CONFLICT(id) DO UPDATE SET len = excluded.len", id, owner, len);
         run(this.sql, "INSERT OR REPLACE INTO pages (id, log, page, bytes) VALUES (?, ?, ?, ?)", id, log, page2, bytes);
+        run(this.sql, "INSERT OR IGNORE INTO log_claims (id, log, owner_hash) VALUES (?, ?, ?)", id, log, owner);
       });
       return sha256(bytes);
     });
+  }
+  logClaim(id, log) {
+    return one(this.sql, "SELECT owner_hash FROM log_claims WHERE id = ? AND log = ?", id, log)?.owner_hash;
   }
   /** Public read. An absent and a deleted publication are both `not_found`. */
   get(id, log, page2) {
@@ -4204,14 +4871,72 @@ var PublicationMirror = class extends DurableObject10 {
       return Promise.resolve(bytes);
     });
   }
+  /** Removes one log, a photo of a post that was taken back (ADR-0452), and frees its bytes: by the capability that claimed it, or the publication's first. Idempotent. */
+  removeLog(id, log, cap) {
+    return reply(async () => {
+      const owner = await capHash(cap);
+      const pub = this.publication(id);
+      if (pub === void 0 || pub.deleted === 1) return new Uint8Array(0);
+      const claim = this.logClaim(id, log);
+      if (pub.owner_hash !== owner && claim !== void 0 && claim !== owner) throw new HomeError("unauthorized");
+      if (pub.owner_hash !== owner && claim === void 0 && this.page(id, log, 0) !== void 0) throw new HomeError("unauthorized");
+      this.ctx.storage.transactionSync(() => {
+        const size = one(this.sql, "SELECT SUM(LENGTH(bytes)) AS n FROM pages WHERE id = ? AND log = ?", id, log)?.n ?? 0;
+        run(this.sql, "DELETE FROM pages WHERE id = ? AND log = ?", id, log);
+        run(this.sql, "DELETE FROM log_claims WHERE id = ? AND log = ?", id, log);
+        run(this.sql, "UPDATE publications SET len = MAX(0, len - ?) WHERE id = ?", size, id);
+      });
+      return new Uint8Array(0);
+    });
+  }
+  /** Keeps or renews one follower's entry. */
+  follow(id, follower, sealed) {
+    return reply(() => {
+      if (this.publication(id)?.deleted !== 0) throw new HomeError("not_found");
+      const key = toBase64Url(id);
+      const now = nowSeconds();
+      const bucket = this.writes.get(key) ?? { tokens: LIMITS.publicationReadBurst, at: now };
+      const t = takeToken(bucket.tokens, bucket.at, now, LIMITS.publicationReadBurst, LIMITS.publicationReadRefillPerSecond);
+      this.writes.set(key, { tokens: t.tokens, at: now });
+      if (!t.allowed) throw new HomeError("rate_limited", { retryAfterSeconds: t.waitSeconds });
+      if (one(this.sql, "SELECT 1 AS n FROM followers WHERE id = ? AND follower = ?", id, follower) === void 0) {
+        run(this.sql, "DELETE FROM followers WHERE id = ? AND seen < ?", id, now - FOLLOWER_SECONDS);
+        if ((one(this.sql, "SELECT COUNT(*) AS n FROM followers WHERE id = ?", id)?.n ?? 0) >= LIMITS.maxFollowers) throw new HomeError("quota", { detail: quotaDetail(4, this.env.OM_HARD_FREE_TIER === "1") });
+      }
+      run(this.sql, "INSERT OR REPLACE INTO followers (id, follower, sealed, seen) VALUES (?, ?, ?, ?)", id, follower, sealed, now);
+      return Promise.resolve(new Uint8Array(0));
+    });
+  }
+  unfollow(id, follower) {
+    return reply(() => {
+      run(this.sql, "DELETE FROM followers WHERE id = ? AND follower = ?", id, follower);
+      return Promise.resolve(new Uint8Array(0));
+    });
+  }
+  /** The owner's view, as JSON: how many follow, and the sealed names of those who gave one. */
+  followers(id, cap) {
+    return reply(async () => {
+      const owner = await capHash(cap);
+      const pub = this.publication(id);
+      if (pub === void 0 || pub.deleted !== 0) throw new HomeError("not_found");
+      if (pub.owner_hash !== owner) throw new HomeError("unauthorized");
+      run(this.sql, "DELETE FROM followers WHERE id = ? AND seen < ?", id, nowSeconds() - FOLLOWER_SECONDS);
+      const rows = all(this.sql, "SELECT follower, sealed FROM followers WHERE id = ? ORDER BY seen DESC", id);
+      const named = rows.filter((r) => r.sealed.byteLength > 0).slice(0, LIMITS.maxFollowerNames).map((r) => [toBase64Url(new Uint8Array(r.follower)), toBase64Url(new Uint8Array(r.sealed))]);
+      return new TextEncoder().encode(JSON.stringify({ count: rows.length, named }));
+    });
+  }
   /** Removes every page and leaves the tombstone; also for an id nothing was written to yet. Idempotent. */
   remove(id, cap) {
     return reply(async () => {
       const owner = await capHash(cap);
       const pub = this.publication(id);
-      if (pub !== void 0 && pub.owner_hash !== owner) throw new HomeError("unauthorized");
+      const claimed = pub === void 0 || pub.owner_hash === owner || one(this.sql, "SELECT 1 AS n FROM log_claims WHERE id = ? AND owner_hash = ?", id, owner) !== void 0;
+      if (!claimed) throw new HomeError("unauthorized");
       this.ctx.storage.transactionSync(() => {
         run(this.sql, "DELETE FROM pages WHERE id = ?", id);
+        run(this.sql, "DELETE FROM log_claims WHERE id = ?", id);
+        run(this.sql, "DELETE FROM followers WHERE id = ?", id);
         run(this.sql, "INSERT INTO publications (id, owner_hash, len, deleted) VALUES (?, ?, 0, 1) ON CONFLICT(id) DO UPDATE SET len = 0, deleted = 1", id, owner);
       });
       this.reads.delete(toBase64Url(id));
@@ -4220,9 +4945,390 @@ var PublicationMirror = class extends DurableObject10 {
   }
 };
 
-// src/recovery.ts
+// src/rooms.ts
 import { DurableObject as DurableObject11 } from "cloudflare:workers";
 var SCHEMA8 = `
+CREATE TABLE IF NOT EXISTS rooms (id BLOB PRIMARY KEY, reg_hash TEXT NOT NULL, next_seq INTEGER NOT NULL, bytes INTEGER NOT NULL, items INTEGER NOT NULL, used_day INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices (room BLOB NOT NULL, handle BLOB NOT NULL, read_hash TEXT NOT NULL, write_hash TEXT NOT NULL, PRIMARY KEY (room, handle));
+CREATE UNIQUE INDEX IF NOT EXISTS devices_read ON devices (read_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS devices_write ON devices (write_hash);
+CREATE TABLE IF NOT EXISTS items (room BLOB NOT NULL, seq INTEGER NOT NULL, hash TEXT NOT NULL, bytes BLOB NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (room, seq));
+CREATE INDEX IF NOT EXISTS items_hash ON items (room, hash);
+CREATE INDEX IF NOT EXISTS items_expiry ON items (expires_at);
+CREATE TABLE IF NOT EXISTS bells (room BLOB NOT NULL, handle BLOB NOT NULL, uri TEXT NOT NULL, cap BLOB NOT NULL, local INTEGER NOT NULL, seen INTEGER NOT NULL, rung INTEGER NOT NULL, sent_at INTEGER NOT NULL, day INTEGER NOT NULL, day_count INTEGER NOT NULL, PRIMARY KEY (room, handle));
+`;
+var DAY3 = 86400;
+var BELL_TIMEOUT_MS = 8e3;
+var GONE = /* @__PURE__ */ new Set(["unauthorized", "revoked", "not_found", "expired"]);
+var BELL_PENDING = "FROM bells b JOIN rooms r ON r.id = b.room WHERE r.next_seq - 1 > MAX(b.seen, b.rung)";
+var RoomFanout = class extends DurableObject11 {
+  static {
+    __name(this, "RoomFanout");
+  }
+  sql;
+  store;
+  /** Per-capability buckets, in memory only: a write or a read writes no row for them, and an evicted object starts full again. */
+  reads = /* @__PURE__ */ new Map();
+  writes = /* @__PURE__ */ new Map();
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.store = metered(ctx, env);
+    this.sql = this.store.sql;
+    this.sql.exec(SCHEMA8);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(WAKE_PING, WAKE_PONG));
+  }
+  /** The least time between two rings of one device; an operational value a deployment may change. */
+  get bellSeconds() {
+    const n = Number(this.env.OM_ROOM_BELL_SECONDS);
+    return this.env.OM_ROOM_BELL_SECONDS !== void 0 && Number.isSafeInteger(n) && n >= 0 ? n : LIMITS.roomBellSeconds;
+  }
+  get hard() {
+    return this.env.OM_HARD_FREE_TIER === "1";
+  }
+  room(id) {
+    return one(this.sql, "SELECT reg_hash, next_seq, bytes, items, used_day FROM rooms WHERE id = ?", id);
+  }
+  /** The room, if `cap` is its registration capability. An unknown room and a wrong capability are the same answer. */
+  async registrar(id, cap) {
+    const h = await capHash(cap);
+    const r = this.room(id);
+    if (r === void 0 || r.reg_hash !== h) throw new HomeError("unauthorized");
+    return r;
+  }
+  /** The handle of the device whose read or write capability this is, or `unauthorized`. */
+  async device(id, cap, kind2) {
+    const hash = await capHash(cap);
+    const row = one(this.sql, `SELECT room, handle FROM devices WHERE ${kind2}_hash = ?`, hash);
+    if (row === void 0 || toBase64Url(new Uint8Array(row.room)) !== toBase64Url(id)) throw new HomeError("unauthorized");
+    return { handle: new Uint8Array(row.handle), hash };
+  }
+  touch(id, r, now) {
+    const day = Math.floor(now / DAY3);
+    if (r.used_day !== day) run(this.sql, "UPDATE rooms SET used_day = ? WHERE id = ?", day, id);
+  }
+  take(map2, key, now, burst, perSecond) {
+    const b = map2.get(key) ?? { tokens: burst, at: now };
+    const t = takeToken(b.tokens, b.at, now, burst, perSecond);
+    map2.set(key, { tokens: t.tokens, at: now });
+    if (!t.allowed) throw new HomeError("rate_limited", { retryAfterSeconds: t.waitSeconds });
+  }
+  /** Makes the queue. The same registration capability again succeeds and changes nothing; another one is refused. */
+  create(id, cap) {
+    return reply(async () => {
+      const h = await capHash(cap);
+      const r = this.room(id);
+      if (r !== void 0) {
+        if (r.reg_hash !== h) throw new HomeError("unauthorized");
+        return new Uint8Array(0);
+      }
+      if (all(this.sql, "SELECT 1 FROM rooms").length >= LIMITS.maxRooms) throw new HomeError("quota", { detail: quotaDetail(4, this.hard) });
+      const now = nowSeconds();
+      run(this.sql, "INSERT INTO rooms (id, reg_hash, next_seq, bytes, items, used_day) VALUES (?, ?, 1, 0, 0, ?)", id, h, Math.floor(now / DAY3));
+      await this.schedule();
+      return new Uint8Array(0);
+    });
+  }
+  /** Removes the queue, its devices and everything it holds. Idempotent. */
+  remove(id, cap) {
+    return reply(async () => {
+      const h = await capHash(cap);
+      const r = this.room(id);
+      if (r === void 0) return new Uint8Array(0);
+      if (r.reg_hash !== h) throw new HomeError("unauthorized");
+      this.drop(id);
+      return new Uint8Array(0);
+    });
+  }
+  drop(id) {
+    this.ctx.storage.transactionSync(() => {
+      run(this.sql, "DELETE FROM items WHERE room = ?", id);
+      run(this.sql, "DELETE FROM devices WHERE room = ?", id);
+      run(this.sql, "DELETE FROM bells WHERE room = ?", id);
+      run(this.sql, "DELETE FROM rooms WHERE id = ?", id);
+    });
+    this.close(toBase64Url(id));
+  }
+  /** A new registration capability, for when a device that held the old one may no longer manage the group's devices. */
+  rotate(id, cap, next) {
+    return reply(async () => {
+      const [h, n] = [await capHash(cap), await capHash(next)];
+      const r = this.room(id);
+      if (r === void 0 || r.reg_hash !== h && r.reg_hash !== n) throw new HomeError("unauthorized");
+      run(this.sql, "UPDATE rooms SET reg_hash = ? WHERE id = ?", n, id);
+      return new Uint8Array(0);
+    });
+  }
+  /** Registers devices. A handle that is registered again gets the new capabilities and loses the old ones. Past the Home's budget: `quota`. */
+  register(id, cap, devices2) {
+    return reply(async () => {
+      const hashed = await Promise.all(devices2.map(async (d) => ({ handle: d.handle, read: await capHash(d.read), write: await capHash(d.write) })));
+      await this.registrar(id, cap);
+      const known = new Set(all(this.sql, "SELECT handle FROM devices WHERE room = ?", id).map((r) => toBase64Url(new Uint8Array(r.handle))));
+      const added = new Set(hashed.map((d) => toBase64Url(d.handle)).filter((h) => !known.has(h))).size;
+      const total = one(this.sql, "SELECT COUNT(*) AS n FROM devices")?.n ?? 0;
+      if (total + added > LIMITS.maxRoomDevices) throw new HomeError("quota", { detail: quotaDetail(1, this.hard) });
+      const replaced = hashed.map((d) => toBase64Url(d.handle)).filter((h) => known.has(h));
+      try {
+        this.ctx.storage.transactionSync(() => {
+          for (const d of hashed) run(this.sql, "INSERT INTO devices (room, handle, read_hash, write_hash) VALUES (?, ?, ?, ?) ON CONFLICT(room, handle) DO UPDATE SET read_hash = excluded.read_hash, write_hash = excluded.write_hash", id, d.handle, d.read, d.write);
+        });
+      } catch {
+        throw new HomeError("invalid_request", { hint: "a capability is used by another device" });
+      }
+      for (const h of replaced) this.close(toBase64Url(id), h);
+      return new Uint8Array(0);
+    });
+  }
+  /** Removes devices by handle. A handle that is not there is not an error. */
+  revoke(id, cap, handles) {
+    return reply(async () => {
+      await this.registrar(id, cap);
+      this.ctx.storage.transactionSync(() => {
+        for (const h of handles) {
+          run(this.sql, "DELETE FROM devices WHERE room = ? AND handle = ?", id, h);
+          run(this.sql, "DELETE FROM bells WHERE room = ? AND handle = ?", id, h);
+        }
+      });
+      for (const h of handles) this.close(toBase64Url(id), toBase64Url(h));
+      return new Uint8Array(0);
+    });
+  }
+  /**
+   * Appends one item. The same bytes again, while they are held, answer the sequence they got (a retry). Past the queue's bounds the
+   * answer is `quota` and the sender falls back to delivering to each device itself.
+   */
+  append(id, cap, bytes) {
+    return reply(async () => {
+      if (bytes.length === 0) throw new HomeError("invalid_request");
+      if (bytes.length > ROOM_ITEM_MAX_BYTES) throw new HomeError("payload_too_large");
+      const hash = toBase64Url(await sha256(bytes));
+      const { handle: writer, hash: who } = await this.device(id, cap, "write");
+      const r = this.room(id);
+      if (r === void 0) throw new HomeError("unauthorized");
+      const prior = one(this.sql, "SELECT seq FROM items WHERE room = ? AND hash = ?", id, hash);
+      if (prior !== void 0) return encodeRoomReceipt(prior.seq);
+      const now = nowSeconds();
+      this.take(this.writes, who, now, LIMITS.depositBurst, LIMITS.depositRefillPerSecond);
+      if (r.items >= LIMITS.maxRoomItems || r.bytes + bytes.length > LIMITS.maxRoomBytes) throw new HomeError("quota", { detail: quotaDetail(2, this.hard) });
+      const seq = r.next_seq;
+      this.ctx.storage.transactionSync(() => {
+        run(this.sql, "INSERT INTO items (room, seq, hash, bytes, expires_at) VALUES (?, ?, ?, ?, ?)", id, seq, hash, bytes, now + LIMITS.defaultRetentionSeconds);
+        run(this.sql, "UPDATE rooms SET next_seq = ?, bytes = bytes + ?, items = items + 1 WHERE id = ?", seq + 1, bytes.length, id);
+      });
+      this.touch(id, r, now);
+      this.broadcast(toBase64Url(id), seq, bytes);
+      if (one(this.sql, "SELECT 1 AS x FROM bells WHERE room = ? LIMIT 1", id) !== void 0) {
+        this.saw(id, writer, seq);
+        await this.alarmBy(now + LIMITS.roomBellDelaySeconds);
+      }
+      return encodeRoomReceipt(seq);
+    });
+  }
+  /** The items after `after`, oldest first, one page. */
+  read(id, cap, after) {
+    return reply(async () => {
+      const { handle, hash: who } = await this.device(id, cap, "read");
+      const r = this.room(id);
+      if (r === void 0) throw new HomeError("unauthorized");
+      const now = nowSeconds();
+      this.take(this.reads, who, now, LIMITS.roomReadBurst, 1 / LIMITS.roomReadRefillSeconds);
+      const head3 = r.next_seq - 1;
+      const floor = one(this.sql, "SELECT MIN(seq) AS m FROM items WHERE room = ? AND expires_at > ?", id, now)?.m ?? head3 + 1;
+      const items = [];
+      let size = 0;
+      let more = false;
+      for (const row of this.sql.exec("SELECT seq, bytes FROM items WHERE room = ? AND seq > ? AND expires_at > ? ORDER BY seq", id, after, now)) {
+        const b = new Uint8Array(row.bytes);
+        if (items.length >= ROOM_PAGE_MAX_ITEMS || items.length > 0 && size + b.length > ROOM_PAGE_MAX_BYTES) {
+          more = true;
+          break;
+        }
+        items.push({ seq: row.seq, bytes: b });
+        size += b.length;
+      }
+      this.touch(id, r, now);
+      if (!more) this.saw(id, handle, head3);
+      return encodeRoomPage({ items, more, head: head3, floor });
+    });
+  }
+  // ------------------------------------------------------------------------------------------------------------- doorbells
+  /**
+   * A device asks to be rung when its app is closed (ADR-0332 rule 6): it names its own Home and a deposit capability there.
+   * `local` says that this Home is its own, which a Worker cannot reach by address. Only what is written from now on rings.
+   */
+  bell(id, cap, relayUri, deposit, local) {
+    return reply(async () => {
+      const { handle } = await this.device(id, cap, "read");
+      const head3 = (this.room(id)?.next_seq ?? 1) - 1;
+      run(this.sql, "INSERT INTO bells (room, handle, uri, cap, local, seen, rung, sent_at, day, day_count) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0) ON CONFLICT(room, handle) DO UPDATE SET uri = excluded.uri, cap = excluded.cap, local = excluded.local", id, handle, relayUri, deposit, local ? 1 : 0, head3);
+      return new Uint8Array(0);
+    });
+  }
+  unbell(id, cap) {
+    return reply(async () => {
+      const { handle } = await this.device(id, cap, "read");
+      run(this.sql, "DELETE FROM bells WHERE room = ? AND handle = ?", id, handle);
+      return new Uint8Array(0);
+    });
+  }
+  /** The device has everything up to `seq`. */
+  saw(id, handle, seq) {
+    run(this.sql, "UPDATE bells SET seen = ? WHERE room = ? AND handle = ? AND seen < ?", seq, id, handle, seq);
+  }
+  /** Rings the devices that are due, one batch a run, and returns when the next run is wanted (seconds), if any. */
+  async ring() {
+    const now = nowSeconds();
+    const today = Math.floor(now / DAY3);
+    const due = all(this.sql, `SELECT b.room, b.handle, b.uri, b.cap, b.local, r.next_seq - 1 AS head, b.day, b.day_count ${BELL_PENDING} AND b.sent_at <= ? AND NOT (b.day = ? AND b.day_count >= ?) LIMIT ?`, now - this.bellSeconds, today, LIMITS.roomBellsPerDay, LIMITS.roomBellBatch + 1);
+    const calls = [];
+    for (const b of due.slice(0, LIMITS.roomBellBatch)) {
+      const [room2, handle] = [new Uint8Array(b.room), new Uint8Array(b.handle)];
+      const mine = toBase64Url(handle);
+      if (this.ctx.getWebSockets(toBase64Url(room2)).some((ws) => this.attached(ws).handle === mine)) {
+        this.saw(room2, handle, b.head);
+        continue;
+      }
+      run(this.sql, "UPDATE bells SET rung = ?, sent_at = ?, day = ?, day_count = ? WHERE room = ? AND handle = ?", b.head, now, today, b.day === today ? b.day_count + 1 : 1, room2, handle);
+      calls.push(this.send(b).then((gone) => {
+        if (gone) run(this.sql, "DELETE FROM bells WHERE room = ? AND handle = ?", room2, handle);
+      }));
+    }
+    await Promise.all(calls);
+    if (due.length > LIMITS.roomBellBatch) return now + 1;
+    const next = one(this.sql, `SELECT MIN(b.sent_at) AS m ${BELL_PENDING} AND b.sent_at > ?`, now - this.bellSeconds)?.m;
+    return next === null || next === void 0 ? void 0 : next + this.bellSeconds;
+  }
+  /** One doorbell: an ordinary deposit at the device's own Home. True if that Home says the route is gone. A lost one costs time only. */
+  async send(b) {
+    const cap = new Uint8Array(b.cap);
+    const random = /* @__PURE__ */ __name((n) => crypto.getRandomValues(new Uint8Array(n)), "random");
+    const expiresAt = nowSeconds() + DAY3;
+    const req = { requestId: random(16), cap, envelope: encodeDoorbell(random, expiresAt), expiresAt };
+    try {
+      if (b.local === 1) {
+        const r = await this.env.QUEUES.get(this.env.QUEUES.idFromName(`q:${toHex(cap.slice(0, 16))}`)).deposit(req);
+        return !r.ok && GONE.has(r.error);
+      }
+      const res = await fetch(new URL("v1/relay/deposit", b.uri), { method: "POST", redirect: "manual", signal: AbortSignal.timeout(BELL_TIMEOUT_MS), headers: { "content-type": "application/cbor" }, body: encodeDepositRequest(req) });
+      await res.body?.cancel();
+      return res.status === 401 || res.status === 404 || res.status === 410;
+    } catch {
+      return false;
+    }
+  }
+  async alarmBy(at) {
+    const set = await this.ctx.storage.getAlarm();
+    if (set === null || set > at * 1e3) await this.store.setAlarm(at * 1e3);
+  }
+  // ------------------------------------------------------------------------------------------------------------- the socket
+  fetch(request) {
+    const room2 = new URL(request.url).pathname.slice(1);
+    const [client, server] = Object.values(new WebSocketPair());
+    const waiting = this.ctx.getWebSockets(room2).filter((ws) => !this.attached(ws).authed);
+    for (const ws of waiting.slice(0, Math.max(0, waiting.length - LIMITS.maxRoomWaitingSockets + 1))) {
+      try {
+        ws.close(WAKE_CLOSE.authTimeout, "too many waiting");
+      } catch {
+      }
+    }
+    this.ctx.acceptWebSocket(server, [room2]);
+    server.serializeAttachment({ room: room2, authed: false, at: Date.now() });
+    return new Response(null, { status: 101, webSocket: client, headers: { "Sec-WebSocket-Protocol": ROOM_SUBPROTOCOL, "Cache-Control": "no-store" } });
+  }
+  attached(ws) {
+    const a = ws.deserializeAttachment();
+    return { room: a?.room ?? "", authed: a?.authed === true, at: a?.at ?? 0, ...a?.handle === void 0 ? {} : { handle: a.handle } };
+  }
+  async webSocketMessage(ws, message) {
+    const a = this.attached(ws);
+    if (typeof message === "string" || a.authed) {
+      ws.close(WAKE_CLOSE.badFrame, "unexpected");
+      return;
+    }
+    if (Date.now() > a.at + WAKE_AUTH_SECONDS * 1e3) {
+      ws.close(WAKE_CLOSE.authTimeout, "too late");
+      return;
+    }
+    let id;
+    let handle;
+    try {
+      const cap = decodeRoomSocketAuth(new Uint8Array(message));
+      id = fromBase64Url(a.room);
+      ({ handle } = await this.device(id, cap, "read"));
+    } catch (e) {
+      if (e instanceof CborError) {
+        ws.close(WAKE_CLOSE.badFrame, "bad frame");
+        return;
+      }
+      if (e instanceof HomeError) {
+        ws.close(WAKE_CLOSE.unauthorized, "unauthorized");
+        return;
+      }
+      throw e;
+    }
+    const mine = toBase64Url(handle);
+    for (const other of this.ctx.getWebSockets(a.room)) if (other !== ws && this.attached(other).handle === mine) {
+      try {
+        other.close(WAKE_CLOSE.superseded, "superseded");
+      } catch {
+      }
+    }
+    ws.serializeAttachment({ room: a.room, authed: true, at: a.at, handle: mine });
+    ws.send(encodeRoomSocketEvent({ kind: "ready", head: (this.room(id)?.next_seq ?? 1) - 1 }));
+  }
+  webSocketClose(ws, code) {
+    const a = this.attached(ws);
+    if (a.authed && a.handle !== void 0) {
+      const id = fromBase64Url(a.room);
+      this.saw(id, fromBase64Url(a.handle), (this.room(id)?.next_seq ?? 1) - 1);
+    }
+    try {
+      ws.close(code >= 1e3 && code < 5e3 && code !== 1005 && code !== 1006 ? code : 1e3, "bye");
+    } catch {
+    }
+  }
+  broadcast(room2, seq, bytes) {
+    const sockets = this.ctx.getWebSockets(room2);
+    if (sockets.length === 0) return;
+    const frame = concat(encodeRoomSocketEvent({ kind: "item", seq, bytes }));
+    for (const ws of sockets) if (this.attached(ws).authed) {
+      try {
+        ws.send(frame);
+      } catch {
+      }
+    }
+  }
+  close(room2, handle) {
+    for (const ws of this.ctx.getWebSockets(room2)) {
+      if (handle !== void 0 && this.attached(ws).handle !== handle) continue;
+      try {
+        ws.close(WAKE_CLOSE.unauthorized, "revoked");
+      } catch {
+      }
+    }
+  }
+  // ------------------------------------------------------------------------------------------------------------- upkeep
+  async schedule(ringAt) {
+    if (one(this.sql, "SELECT 1 AS x FROM rooms LIMIT 1") === void 0) return;
+    const next = one(this.sql, "SELECT MIN(expires_at) AS m FROM items")?.m;
+    const sweep = Math.max(nowSeconds() + DAY3, next ?? 0);
+    await this.alarmBy(Math.min(sweep, ringAt ?? sweep));
+  }
+  async alarm() {
+    const now = nowSeconds();
+    const gone = all(this.sql, "SELECT room, SUM(LENGTH(bytes)) AS bytes, COUNT(*) AS n FROM items WHERE expires_at <= ? GROUP BY room", now);
+    this.ctx.storage.transactionSync(() => {
+      for (const g of gone) run(this.sql, "UPDATE rooms SET bytes = bytes - ?, items = items - ? WHERE id = ?", g.bytes, g.n, new Uint8Array(g.room));
+      run(this.sql, "DELETE FROM items WHERE expires_at <= ?", now);
+    });
+    for (const r of all(this.sql, "SELECT id FROM rooms WHERE used_day < ?", Math.floor(now / DAY3) - LIMITS.roomIdleDays)) this.drop(new Uint8Array(r.id));
+    await this.schedule(await this.ring());
+  }
+};
+
+// src/recovery.ts
+import { DurableObject as DurableObject12 } from "cloudflare:workers";
+var SCHEMA9 = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
 CREATE TABLE IF NOT EXISTS records (locator BLOB PRIMARY KEY, write_hash BLOB NOT NULL, env BLOB NOT NULL, etag BLOB NOT NULL, len INTEGER NOT NULL, put_tokens REAL NOT NULL, put_at INTEGER NOT NULL, get_tokens REAL NOT NULL, get_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS inboxes (inbox_id BLOB PRIMARY KEY, cap_hash BLOB NOT NULL, expires_at INTEGER NOT NULL, drain_tokens REAL NOT NULL, drain_at INTEGER NOT NULL);
@@ -4240,7 +5346,7 @@ var DAY_SECONDS = 86400;
 var HOUR_SECONDS = 3600;
 var EMPTY = new Uint8Array(0);
 var bytesOf = /* @__PURE__ */ __name((v) => new Uint8Array(v), "bytesOf");
-var RecoveryStore = class extends DurableObject11 {
+var RecoveryStore = class extends DurableObject12 {
   static {
     __name(this, "RecoveryStore");
   }
@@ -4250,7 +5356,7 @@ var RecoveryStore = class extends DurableObject11 {
     super(ctx, env);
     this.store = metered(ctx, env);
     this.sql = this.store.sql;
-    this.sql.exec(SCHEMA8);
+    this.sql.exec(SCHEMA9);
     if (!one(this.sql, "SELECT 1 FROM pragma_table_info('reqs') WHERE name = 'item_id'")) {
       run(this.sql, "ALTER TABLE reqs ADD COLUMN item_id BLOB");
     }
@@ -4611,7 +5717,6 @@ var hex3 = /* @__PURE__ */ __name((b) => Array.from(b, (x) => x.toString(16).pad
 var queueOf = /* @__PURE__ */ __name((env, cap) => env.QUEUES.get(env.QUEUES.idFromName(`q:${hex3(cap.slice(0, 16))}`)), "queueOf");
 var introOf = /* @__PURE__ */ __name((env, cap) => env.INTRO.get(env.INTRO.idFromName(`i:${hex3(cap.slice(0, 8))}`)), "introOf");
 var BODY_MAX = LIMITS.maxDepositBytes + 2048;
-var BLOB_BODY_MAX = LIMITS.maxBlobBytes + 2048;
 var spoolOf = /* @__PURE__ */ __name((env) => env.BLOBS?.get(env.BLOBS.idFromName("spool")), "spoolOf");
 var mirrorOf = /* @__PURE__ */ __name((env) => env.PUBLICATIONS?.get(env.PUBLICATIONS.idFromName("mirror")), "mirrorOf");
 var recoveryOf = /* @__PURE__ */ __name((env) => env.RECOVERY?.get(env.RECOVERY.idFromName("store")), "recoveryOf");
@@ -4697,10 +5802,24 @@ async function admittedAs(request, env, key) {
   if (await admitted(request, env)) return OWNER;
   const reg = devicesOn(env) ? registryOf(env) : void 0;
   const got = reg === void 0 ? void 0 : await presented(request);
-  return reg === void 0 || got === void 0 ? false : reg.admit(got, key, nowS(), sponsorshipOn(env));
+  return reg === void 0 || got === void 0 ? false : reg.admit(got, key, nowS(), sponsorshipOn(env), reviewOn(env));
 }
 __name(admittedAs, "admittedAs");
+async function admittedOwnOrTester(request, env) {
+  if (await admittedOwn(request, env) !== false) return true;
+  const reg = reviewOn(env) ? registryOf(env) : void 0;
+  const got = reg === void 0 ? void 0 : await presented(request);
+  return reg !== void 0 && got !== void 0 && await reg.testerOf(got, nowS()) !== false;
+}
+__name(admittedOwnOrTester, "admittedOwnOrTester");
 var nowS = /* @__PURE__ */ __name(() => Math.floor(Date.now() / 1e3), "nowS");
+async function admittedGuest(request, env) {
+  const reg = sponsorshipOn(env) ? registryOf(env) : void 0;
+  const got = reg === void 0 ? void 0 : await presented(request);
+  const g = reg === void 0 || got === void 0 ? false : await reg.guestOf(got, nowS());
+  return g === false ? false : { id: g.guest_id, until: g.expires_at };
+}
+__name(admittedGuest, "admittedGuest");
 var GUEST_ID = /^[0-9a-f]{32}$/;
 var jsonBody = /* @__PURE__ */ __name(async (request, max) => {
   const b = await readBody(request, max);
@@ -4767,9 +5886,25 @@ async function guests(request, env, path) {
     if (typeof expires !== "number" || !Number.isSafeInteger(expires)) return fail2("invalid_request");
     const pass = new Uint8Array(24);
     crypto.getRandomValues(pass);
-    const minted = await reg.mint(hex3(await sha256(pass)), expires, nowS(), maker);
+    const minted = await reg.mint(hex3(await sha256(pass)), expires, nowS(), maker, b["unapproved"] === true);
     if (!minted.ok) return fail2(minted.error);
     return privateJson({ pass: toBase64Url(pass) });
+  }
+  if (path === "/v1/sponsorship/guests/place") {
+    if (await admittedOwn(request, env) === false) return fail2("unauthorized");
+    if (m !== "POST") return fail2("invalid_request");
+    const b = await jsonBody(request, 512);
+    const keep = b["keep"];
+    let cap;
+    try {
+      cap = typeof b["cap"] === "string" ? fromBase64Url(b["cap"]) : void 0;
+    } catch {
+      cap = void 0;
+    }
+    if (cap === void 0 || !wellFormed(cap, 16) || cap.length > 64 || typeof keep !== "boolean") return fail2("invalid_request");
+    const guest = await queueOf(env, cap).guestMaker(cap);
+    if (guest !== "") await reg.settle(guest, keep, nowS());
+    return ok(new Uint8Array(0));
   }
   if (!await admitted(request, env)) return fail2("unauthorized");
   if (path === "/v1/sponsorship/guests") return m === "GET" ? privateJson(await reg.list(nowS())) : fail2("invalid_request");
@@ -4801,6 +5936,52 @@ async function devices(request, env, path) {
   return ok(new Uint8Array(0));
 }
 __name(devices, "devices");
+async function review(request, env, path) {
+  const reg = reviewOn(env) ? registryOf(env) : void 0;
+  if (reg === void 0) return fail2("not_found");
+  const m = request.method;
+  if (path === "/v1/review/redeem") {
+    if (m !== "POST") return fail2("invalid_request");
+    const b = await jsonBody(request, 512);
+    let token;
+    try {
+      token = typeof b["token"] === "string" ? fromBase64Url(b["token"]) : void 0;
+    } catch {
+      token = void 0;
+    }
+    const adm = hexKey(b["admission_hash"], 64);
+    if (token?.length !== 32 || adm === void 0) return fail2("invalid_request");
+    const o = await reg.redeemReview(hex3(await sha256(token)), adm, nowS());
+    return o.ok ? privateJson({ ...o.value, limits: { queue_items: GUEST_LIMITS.maxQueueItems, queue_bytes: GUEST_LIMITS.maxQueueBytes, deposit_bytes: GUEST_LIMITS.maxDepositBytes, resources: TESTER_LIMITS.resources } }) : fail2(o.error);
+  }
+  if (path === "/v1/review/self") {
+    if (m !== "GET") return fail2("invalid_request");
+    const got = await presented(request);
+    const state = got === void 0 ? void 0 : await reg.testerState(got, nowS());
+    return state === void 0 ? fail2("unauthorized") : privateJson(state);
+  }
+  if (!await admitted(request, env)) return fail2("unauthorized");
+  if (path === "/v1/review/links") {
+    if (m === "GET") return privateJson({ links: await reg.links(nowS()) });
+    if (m !== "POST") return fail2("invalid_request");
+    const b = await jsonBody(request, 512);
+    const label = b["label"], limit = b["limit"] ?? TESTER_LIMITS.defaultLiveAccounts;
+    const expires = b["expires_at"] === void 0 ? nowS() + TESTER_LIMITS.linkDays * DAY : b["expires_at"];
+    if (typeof label !== "string" || label.length > TESTER_LIMITS.labelChars) return fail2("invalid_request");
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 2 || limit > TESTER_LIMITS.maxLiveAccounts) return fail2("invalid_request");
+    if (expires !== null && (typeof expires !== "number" || !Number.isSafeInteger(expires))) return fail2("invalid_request");
+    const token = new Uint8Array(32);
+    crypto.getRandomValues(token);
+    const made = await reg.makeLink(hex3(await sha256(token)), label, expires, limit, nowS());
+    return made.ok ? privateJson({ id: made.value.id, token: toBase64Url(token) }) : fail2(made.error);
+  }
+  const link = /^\/v1\/review\/links\/([0-9a-f]{32})$/.exec(path);
+  if (link === null) return fail2("not_found");
+  if (m !== "DELETE") return fail2("invalid_request");
+  await reg.revokeLink(link[1] ?? "", nowS());
+  return ok(new Uint8Array(0));
+}
+__name(review, "review");
 var SFU_BODY_MAX = 2e4;
 var SFU_OWNER_PATHS = /* @__PURE__ */ new Set([MEDIA_SFU_PATHS.rooms, MEDIA_SFU_PATHS.revoke, MEDIA_SFU_PATHS.add, MEDIA_SFU_PATHS.renew, MEDIA_SFU_PATHS.delete]);
 var SFU_PATHS = new Set(Object.values(MEDIA_SFU_PATHS));
@@ -4815,22 +5996,22 @@ async function sfuRoute(request, env, path) {
     if (path === MEDIA_SFU_PATHS.rooms) {
       const r = parse(decodeSfuRoomRequest, b);
       const roomId2 = (await sha256(new TextEncoder().encode("OM-MEDIA-SFU-ROOM-ID-v1"), r.id)).slice(0, 16);
-      const room3 = roomOf(env, roomId2);
-      return room3 === void 0 ? fail2("not_found") : fromReply(await room3.create(roomId2, r.seats));
+      const room4 = roomOf(env, roomId2);
+      return room4 === void 0 ? fail2("not_found") : fromReply(await room4.create(roomId2, r.seats));
     }
     if (path === MEDIA_SFU_PATHS.revoke) {
       const r = parse(decodeSfuRevoke, b);
-      const room3 = roomOf(env, r.roomId);
-      return room3 === void 0 ? fail2("not_found") : fromReply(await room3.revoke(r.indexes));
+      const room4 = roomOf(env, r.roomId);
+      return room4 === void 0 ? fail2("not_found") : fromReply(await room4.revoke(r.indexes));
     }
     if (path === MEDIA_SFU_PATHS.add) {
       const r = parse(decodeSfuAdd, b);
-      const room3 = roomOf(env, r.roomId);
-      return room3 === void 0 ? fail2("not_found") : fromReply(await room3.add(r.count));
+      const room4 = roomOf(env, r.roomId);
+      return room4 === void 0 ? fail2("not_found") : fromReply(await room4.add(r.count));
     }
-    const room2 = roomOf(env, parse(decodeSfuRoomRef, b));
-    if (room2 === void 0) return fail2("not_found");
-    return fromReply(path === MEDIA_SFU_PATHS.renew ? await room2.renew() : await room2.remove());
+    const room3 = roomOf(env, parse(decodeSfuRoomRef, b));
+    if (room3 === void 0) return fail2("not_found");
+    return fromReply(path === MEDIA_SFU_PATHS.renew ? await room3.renew() : await room3.remove());
   }
   const cap = bearer(request);
   const header = request.headers.get(MEDIA_SFU_ROOM_HEADER);
@@ -4841,19 +6022,19 @@ async function sfuRoute(request, env, path) {
     roomId = void 0;
   }
   if (cap?.length !== 32 || roomId?.length !== 16) return fail2("unauthorized");
-  const room = roomOf(env, roomId);
-  if (room === void 0) return fail2("not_found");
+  const room2 = roomOf(env, roomId);
+  if (room2 === void 0) return fail2("not_found");
   switch (path) {
     case MEDIA_SFU_PATHS.session:
-      return m === "POST" ? fromReply(await room.session(cap, parse(decodeSfuSession, await body(request, SFU_BODY_MAX)))) : fail2("invalid_request");
+      return m === "POST" ? fromReply(await room2.session(cap, parse(decodeSfuSession, await body(request, SFU_BODY_MAX)))) : fail2("invalid_request");
     case MEDIA_SFU_PATHS.tracks:
-      return m === "GET" ? fromReply(await room.tracks(cap)) : fail2("invalid_request");
+      return m === "GET" ? fromReply(await room2.tracks(cap)) : fail2("invalid_request");
     case MEDIA_SFU_PATHS.pull:
-      return m === "POST" ? fromReply(await room.pull(cap, parse(decodeSfuPull, await body(request, SFU_BODY_MAX)))) : fail2("invalid_request");
+      return m === "POST" ? fromReply(await room2.pull(cap, parse(decodeSfuPull, await body(request, SFU_BODY_MAX)))) : fail2("invalid_request");
     case MEDIA_SFU_PATHS.renegotiate:
-      return m === "PUT" ? fromReply(await room.renegotiate(cap, parse(decodeSfuRenegotiate, await body(request, SFU_BODY_MAX)))) : fail2("invalid_request");
+      return m === "PUT" ? fromReply(await room2.renegotiate(cap, parse(decodeSfuRenegotiate, await body(request, SFU_BODY_MAX)))) : fail2("invalid_request");
     case MEDIA_SFU_PATHS.close:
-      return m === "PUT" ? fromReply(await room.close(cap, parse(decodeSfuClose, await body(request, 1024)))) : fail2("invalid_request");
+      return m === "PUT" ? fromReply(await room2.close(cap, parse(decodeSfuClose, await body(request, 1024)))) : fail2("invalid_request");
     default:
       return fail2("not_found");
   }
@@ -4873,6 +6054,8 @@ var QUIET_DEPOSIT_PATH = "/v1/relay/deposit-quiet";
 var PRESENCE_PATH = "/v1/relay/presence";
 function heldFrom(request, path) {
   if (path.startsWith(`${PUBLICATIONS_PATH}/`)) return request.method === "GET" ? 1 : request.method === "PUT" ? 2 : 0;
+  if (path.startsWith(`${ROOMS_PATH}/`)) return request.method === "PUT" || request.method === "POST" && path.endsWith("/devices") ? 2 : request.method === "POST" && path.endsWith("/items") ? 3 : 0;
+  if (path.startsWith("/v1/pool/")) return request.method === "PUT" ? 2 : 0;
   if (request.method !== "POST") return 0;
   if (path === QUIET_DEPOSIT_PATH || path === PRESENCE_PATH) return 1;
   if (path === "/v1/blobs") return 2;
@@ -4911,6 +6094,7 @@ async function route(request, env, counted) {
   const m = request.method;
   if (m === "OPTIONS") return preflight();
   if (path === "/.well-known/om-provider-capabilities") return m === "GET" ? json2(capabilitiesDocument(env, await scopeOf(env))) : fail2("invalid_request");
+  if (path === "/v1/time") return m === "GET" ? privateJson({ now: nowS() }) : fail2("invalid_request");
   if (path === "/.well-known/om") {
     if (env.OM_DISCOVERY === "0") return fail2("not_found");
     return m === "GET" ? json2({ om_discovery: 1, directory: url.origin }) : fail2("invalid_request");
@@ -4922,7 +6106,7 @@ async function route(request, env, counted) {
     const backend = turnBackendOf(env);
     if (!backend || !mediaCapabilities(env)) return fail2("not_found");
     if (m !== "POST") return fail2("invalid_request");
-    if (await admittedOwn(request, env) === false) return fail2("unauthorized");
+    if (!await admittedOwnOrTester(request, env)) return fail2("unauthorized");
     const id = hex3(parse(decodeTurnRequest, await body(request, 128)));
     const meter = usageOn(env) && env.USAGE !== void 0 ? env.USAGE.get(env.USAGE.idFromName("meter")) : void 0;
     let made = 0;
@@ -5014,6 +6198,8 @@ async function route(request, env, counted) {
   }
   if (path === "/" || path === "/healthz") return m === "GET" ? ok(new TextEncoder().encode("OM reference Home\n"), "text/plain; charset=utf-8") : fail2("invalid_request");
   if (path.startsWith("/v1/sponsorship/")) return guests(request, env, path);
+  if (path.startsWith("/v1/review/")) return review(request, env, path);
+  if (path === "/review") return reviewOn(env) && m === "GET" ? reviewPage(env.OM_REVIEW_APP ?? "") : fail2("not_found");
   if (path === DEVICES_PATH || path.startsWith(`${DEVICES_PATH}/`)) return devices(request, env, path);
   if (path === "/v1/relay/queues") {
     if (m !== "POST") return fail2("invalid_request");
@@ -5079,10 +6265,10 @@ async function route(request, env, counted) {
     if (!spool) return fail2("not_found");
     if (path === "/v1/blobs") {
       if (m !== "POST") return fail2("invalid_request");
-      if (await admittedOwn(request, env) === false) return fail2("unauthorized");
+      if (!await admittedOwnOrTester(request, env)) return fail2("unauthorized");
       const expected = parseBlobDigestHeader(request.headers.get(BLOB_DIGEST_HEADER));
       if (!expected) return fail2("invalid_request");
-      const req = parse(decodeBlobPutRequest, await body(request, BLOB_BODY_MAX));
+      const req = parse(decodeBlobPutRequest, await body(request, blobLimitsOf(env).maxBlobBytes + 2048));
       if (!wellFormed(req.cap, 16)) return fail2("invalid_request");
       return fromReply(await spool.put(req, expected));
     }
@@ -5097,10 +6283,49 @@ async function route(request, env, counted) {
     if (m === "DELETE") return fromReply(await spool.remove(fromHex(locator), cap));
     return fail2("invalid_request");
   }
+  if (path === "/v1/pool" || path.startsWith("/v1/pool/")) {
+    const spool = poolOn(env) ? spoolOf(env) : void 0;
+    if (!spool) return fail2("not_found");
+    if (await admittedOwn(request, env) === false) return fail2("unauthorized");
+    const json3 = /* @__PURE__ */ __name(async (r) => {
+      const got = await r;
+      return got.ok ? ok(got.body, "application/json") : fromReply(got);
+    }, "json");
+    if (path === "/v1/pool") return m === "GET" ? json3(spool.poolList()) : fail2("invalid_request");
+    const parts = /^\/v1\/pool\/([0-9a-f]{64})\/(list|piece)(?:\/([0-9a-f]+))?$/.exec(path);
+    if (!parts) return fail2("not_found");
+    const pool = parts[1] ?? "", kind2 = parts[2] === "list" ? "list" : "piece", id = parts[3];
+    if (id === void 0) return m === "GET" ? json3(spool.poolList({ pool, kind: kind2 })) : fail2("invalid_request");
+    if (id.length !== (kind2 === "list" ? 32 : 64)) return fail2("not_found");
+    const name = { pool, kind: kind2, id };
+    if (m === "PUT") return fromReply(await spool.poolPut(name, await body(request, POOL_LIMITS.maxObjectBytes)));
+    if (m === "GET") {
+      const r = await spool.poolGet(name);
+      return r.ok ? ok(r.body, "application/octet-stream") : fromReply(r);
+    }
+    if (m === "DELETE") return fromReply(await spool.poolRemove(name));
+    return fail2("invalid_request");
+  }
+  if (path.startsWith(`${ROOMS_PATH}/`)) {
+    const rooms = roomsOn(env) && env.ROOMS !== void 0 ? env.ROOMS.get(env.ROOMS.idFromName("rooms")) : void 0;
+    return rooms === void 0 ? fail2("not_found") : room(request, path, rooms, env);
+  }
   if (path.startsWith(`${PUBLICATIONS_PATH}/`)) {
     const mirror = publicationsOn(env) ? mirrorOf(env) : void 0;
     if (!mirror) return fail2("not_found");
     return publication(request, path, mirror, env);
+  }
+  if (path === WATCH_PATH) {
+    const hub = pushOn(env) ? env.PUSH?.get(env.PUSH.idFromName("hub")) : void 0;
+    if (!hub) return fail2("not_found");
+    if (m !== "PUT") return fail2("invalid_request");
+    if (await admittedOwn(request, env) === false) return fail2("unauthorized");
+    const raw = await readBody(request, WATCH_LIMITS.maxBodyBytes);
+    if (raw === void 0) return fail2("payload_too_large");
+    const asked = parseWatchRequest(new TextDecoder().decode(raw));
+    if (asked === void 0) return fail2("invalid_request");
+    const r = await hub.watch(asked.endpoint, asked.watches, env.OM_PUSH_SUBJECT ?? url.origin);
+    return r.ok ? privateJson({ id: r.id, expires_at: r.expiresAt }) : fail2(r.error);
   }
   if (path === PUSH_PATHS.key || path === PUSH_PATHS.subscription) {
     const hub = pushOn(env) ? env.PUSH?.get(env.PUSH.idFromName("hub")) : void 0;
@@ -5108,7 +6333,9 @@ async function route(request, env, counted) {
     if (path === PUSH_PATHS.key) return m === "GET" ? privateJson({ key: await hub.publicKey() }) : fail2("invalid_request");
     if (m !== "PUT" && m !== "DELETE") return fail2("invalid_request");
     const cap = bearer(request);
-    if (!cap || !wellFormed(cap, 16) || m === "PUT" && await admittedOwn(request, env) === false) return fail2("unauthorized");
+    if (!cap || !wellFormed(cap, 16)) return fail2("unauthorized");
+    const guest = m === "PUT" && !await admittedOwnOrTester(request, env) ? await admittedGuest(request, env) : void 0;
+    if (guest === false) return fail2("unauthorized");
     const raw = await readBody(request, 1024);
     if (raw === void 0) return fail2("payload_too_large");
     const endpoint = parsePushRequest(new TextDecoder().decode(raw));
@@ -5120,7 +6347,7 @@ async function route(request, env, counted) {
       await hub.unregister(label, endpoint);
       return ok(new Uint8Array(0));
     }
-    const r = await hub.register(label, endpoint, env.OM_PUSH_SUBJECT ?? url.origin);
+    const r = await hub.register(label, endpoint, env.OM_PUSH_SUBJECT ?? url.origin, guest);
     return r.ok ? privateJson({ id: r.id, expires_at: r.expiresAt }) : fail2(r.error);
   }
   if (path.startsWith("/v1/recovery/")) {
@@ -5325,8 +6552,62 @@ async function recovery(request, path, store, env) {
   return fail2("not_found");
 }
 __name(recovery, "recovery");
+var ROOM_REGISTER_BODY_MAX = 16384;
+async function room(request, path, rooms, env) {
+  const m = request.method;
+  const at = parseRoomPath(path);
+  if (!at) return fail2("not_found");
+  if (at.op === "wake") {
+    if (m !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket" || request.headers.get("sec-websocket-protocol")?.trim() !== ROOM_SUBPROTOCOL) return fail2("invalid_request");
+    return rooms.fetch(new Request(new URL(`/${toBase64Url(at.id)}`, request.url), request));
+  }
+  const cap = bearer(request);
+  if (cap?.length !== ROOM_CAP_BYTES) return fail2("unauthorized");
+  switch (at.op) {
+    case "room":
+      if (m === "PUT") {
+        if (await admittedOwn(request, env) === false) return fail2("unauthorized");
+        return fromReply(await rooms.create(at.id, cap));
+      }
+      return m === "DELETE" ? fromReply(await rooms.remove(at.id, cap)) : fail2("invalid_request");
+    case "devices":
+      return m === "POST" ? fromReply(await rooms.register(at.id, cap, parse(decodeRoomRegister, await body(request, ROOM_REGISTER_BODY_MAX)))) : fail2("invalid_request");
+    case "revoke":
+      return m === "POST" ? fromReply(await rooms.revoke(at.id, cap, parse(decodeRoomRevoke, await body(request, 2048)))) : fail2("invalid_request");
+    case "registration":
+      return m === "POST" ? fromReply(await rooms.rotate(at.id, cap, parse(decodeRoomRotate, await body(request, 64)))) : fail2("invalid_request");
+    case "items":
+      return m === "POST" ? fromReply(await rooms.append(at.id, cap, await body(request, ROOM_ITEM_MAX_BYTES))) : fail2("invalid_request");
+    case "read":
+      return m === "GET" ? fromReply(await rooms.read(at.id, cap, at.after ?? 0)) : fail2("invalid_request");
+    case "doorbell": {
+      if (m === "DELETE") return fromReply(await rooms.unbell(at.id, cap));
+      if (m !== "PUT") return fail2("invalid_request");
+      const bell = parse(decodeRoomBell, await body(request, 512));
+      const route2 = bellRoute(bell.relayUri, request.url);
+      return route2 === void 0 ? fail2("invalid_request") : fromReply(await rooms.bell(at.id, cap, bell.relayUri, bell.cap, route2 === "local"));
+    }
+    default:
+      return fail2("not_found");
+  }
+}
+__name(room, "room");
+function bellRoute(relayUri, own) {
+  let u;
+  try {
+    u = new URL(relayUri);
+  } catch {
+    return void 0;
+  }
+  if (u.username !== "" || u.password !== "" || u.search !== "" || u.hash !== "" || !u.pathname.endsWith("/")) return void 0;
+  if (u.origin === new URL(own).origin) return "local";
+  return u.protocol === "https:" ? "remote" : void 0;
+}
+__name(bellRoute, "bellRoute");
 async function publication(request, path, mirror, env) {
   const m = request.method;
+  const follower = parseFollowerPath(path);
+  if (follower) return followers(request, follower, mirror, env);
   const at = parsePublicationPath(path);
   if (!at) return fail2("not_found");
   if (m === "GET") {
@@ -5339,13 +6620,28 @@ async function publication(request, path, mirror, env) {
   if (m !== ("page" in at ? "PUT" : "DELETE")) return fail2("invalid_request");
   const cap = bearer(request);
   if (await admittedOwn(request, env) === false || cap?.length !== PUBLICATION_CAP_BYTES) return fail2("unauthorized");
-  if (!("page" in at)) return fromReply(await mirror.remove(at.id, cap));
+  if (!("page" in at)) return fromReply(at.log === void 0 ? await mirror.remove(at.id, cap) : await mirror.removeLog(at.id, at.log, cap));
   const page2 = await body(request, PUBLICATION_PAGE_MAX_BYTES);
   if (page2.length === 0) return fail2("invalid_request");
   const r = await mirror.put(at.id, at.log, at.page, cap, page2);
   return r.ok ? okEtag(new Uint8Array(0), toBase64Url(r.body)) : fromReply(r);
 }
 __name(publication, "publication");
+async function followers(request, at, mirror, env) {
+  const m = request.method;
+  if (at.follower === void 0) {
+    if (m !== "GET") return fail2("invalid_request");
+    const cap = bearer(request);
+    if (await admittedOwn(request, env) === false || cap?.length !== PUBLICATION_CAP_BYTES) return fail2("unauthorized");
+    const r = await mirror.followers(at.id, cap);
+    return r.ok ? privateJson(JSON.parse(new TextDecoder().decode(r.body))) : fromReply(r);
+  }
+  if (m === "DELETE") return fromReply(await mirror.unfollow(at.id, at.follower));
+  if (m !== "PUT") return fail2("invalid_request");
+  const sealed = await readBody(request, FOLLOWER_SEALED_MAX_BYTES);
+  return sealed === void 0 ? fail2("payload_too_large") : fromReply(await mirror.follow(at.id, at.follower, sealed));
+}
+__name(followers, "followers");
 function ticketPrefix(b) {
   try {
     const o = new Obj(decode(b));
@@ -5378,6 +6674,7 @@ export {
   PublicationMirror,
   PushHub,
   RecoveryStore,
+  RoomFanout,
   SfuRoom,
   UsageMeter,
   index_default as default

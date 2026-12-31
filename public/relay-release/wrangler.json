@@ -3,6 +3,7 @@
   "main": "relay/worker.js",
   "no_bundle": true,
   "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
@@ -23,7 +24,8 @@
       { "name": "PUSH", "class_name": "PushHub" },
       { "name": "SFU", "class_name": "SfuRoom" },
       { "name": "GUESTS", "class_name": "GuestRegistry" },
-      { "name": "PUBLICATIONS", "class_name": "PublicationMirror" }
+      { "name": "PUBLICATIONS", "class_name": "PublicationMirror" },
+      { "name": "ROOMS", "class_name": "RoomFanout" }
     ]
   },
   "migrations": [
@@ -34,6 +36,7 @@
     { "tag": "v5", "new_sqlite_classes": ["PushHub"] },
     { "tag": "v6", "new_sqlite_classes": ["SfuRoom"] },
     { "tag": "v7", "new_sqlite_classes": ["GuestRegistry"] },
-    { "tag": "v8", "new_sqlite_classes": ["PublicationMirror"] }
+    { "tag": "v8", "new_sqlite_classes": ["PublicationMirror"] },
+    { "tag": "v9", "new_sqlite_classes": ["RoomFanout"] }
   ]
 }
